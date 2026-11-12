@@ -456,3 +456,38 @@ def test_the_journey_kind_defaults_to_never_dropping(tmp_path, monkeypatch):
     watch.run(["--kind", "annotate", "--sid", "s"])
     watch.run(["--kind", "annotate", "--sid", "s", "--max-emits", "0"])
     assert seen == [("journey", 0), ("annotate", 3), ("annotate", 0)]
+
+
+def test_an_event_another_watcher_archived_first_does_not_crash_the_loop(tmp_path):
+    # Two watchers on one session: the second sees the ack and archives the
+    # event while the first still waits on it. The first must carry on, not
+    # die on the missing file (12 Nov 2026, journey-wait billpod exit 1).
+    state_dir = tmp_path / "state"
+    events_dir = tmp_path / "events"
+    consumed_dir = tmp_path / "consumed"
+    state_dir.mkdir()
+    event_id = "00000000000000000001-1-000000"
+    _write_event(events_dir, event_id, {"anchor": "b-1", "text": "hi"})
+    buf = io.StringIO()
+    calls = {"n": 0}
+
+    def fake_sleep(_seconds):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            consumed_dir.mkdir(parents=True, exist_ok=True)
+            (consumed_dir / f"{event_id}.ack").touch()
+            (events_dir / f"{event_id}.json").replace(consumed_dir / f"{event_id}.json")
+        elif calls["n"] >= 3:
+            (state_dir / "finished").touch()
+
+    rc = run_with_hard_timeout(
+        lambda: watch.watch_loop("journey", "sid-3", state_dir, events_dir,
+                                  consumed_dir, out=buf, poll_seconds=0.001,
+                                  ack_timeout_seconds=10.0, sleep=fake_sleep)
+    )
+
+    out = buf.getvalue()
+    assert rc == 0
+    assert out.count("WEBCOMPANION_EVENT") == 1
+    assert out.strip().endswith("WEBCOMPANION_FINISHED skill=journey sid=sid-3")
+    assert (consumed_dir / f"{event_id}.json").exists()

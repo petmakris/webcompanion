@@ -155,7 +155,10 @@ def _archive(evt: Path, consumed_dir: Path, event_id: str) -> None:
     """Move a handled (acked, or given-up-on) event out of the live queue so
     `_next_event` never sees it again, and clear its retry counter."""
     _attempts_path(consumed_dir, event_id).unlink(missing_ok=True)
-    os.replace(evt, Path(consumed_dir) / f"{event_id}.json")
+    try:
+        os.replace(evt, Path(consumed_dir) / f"{event_id}.json")
+    except FileNotFoundError:
+        pass  # another watcher on this session archived it first
 
 
 def watch_loop(kind: str, sid: str, state_dir, events_dir, consumed_dir, *,
