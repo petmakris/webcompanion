@@ -176,6 +176,19 @@ def _static_file(name: str):
     return as_file(files("webcompanion").joinpath("static").joinpath(name))
 
 
+ICON_TAGS = (b'<link rel="icon" type="image/png" sizes="192x192" href="/_wc/icon.png">'
+             b'<link rel="apple-touch-icon" href="/_wc/icon.png">')
+
+
+def with_icon(html: bytes) -> bytes:
+    """A renderer's HTML page with the daemon's PNG icon linked before </head>, unless it links it already. A
+    renderer's page (the journey canvas) is the page a home-screen link to a session lands on, and Chrome on
+    Android makes the link's icon only from a PNG."""
+    if b"/_wc/icon.png" in html or b"</head>" not in html:
+        return html
+    return html.replace(b"</head>", ICON_TAGS + b"</head>", 1)
+
+
 def _write_asset_root(base: Path, static_root: str, entry: str | None) -> None:
     write_text_atomic(Path(base) / _ASSETS_MARKER,
                        json.dumps({"static_root": static_root, "entry": entry}))
@@ -1078,7 +1091,24 @@ def _make_handler(daemon: Daemon):
             if not target.is_file():
                 self._text(404, "no such asset")
                 return
+            if target.suffix in (".html", ".htm"):
+                return self._serve_html(target)
             self._serve_file(target)
+
+        def _serve_html(self, path: Path) -> None:
+            # With the icon, and never from the browser's cache: with no cache header Chrome kept a copy from
+            # before the icon and made the home-screen link a letter (13 November 2026).
+            try:
+                data = with_icon(path.read_bytes())
+            except OSError:
+                self._text(404, "no such file")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
 
         # ── mounts: a named project directory, served straight from disk ────
         def _session_root(self, dirs: dict) -> Path | None:

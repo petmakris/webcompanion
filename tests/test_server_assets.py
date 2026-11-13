@@ -130,3 +130,17 @@ def test_every_page_links_a_png_icon_for_home_screen_links(call, daemon):
     with urllib.request.urlopen(daemon.url + "/_wc/icon.png", timeout=5) as r:
         assert r.status == 200
         assert r.read(8) == b"\x89PNG\r\n\x1a\n"
+
+
+def test_a_renderers_html_page_gets_the_icon_and_is_never_cached(tmp_path, call, daemon):
+    # The journey canvas is the renderer's own index.html, and a home-screen link to a journey lands there.
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "index.html").write_text("<html><head><title>Canvas</title></head><body></body></html>")
+    s = call("POST", "/api/sessions", {"kind": "journey", "cwd": "/p", "title": "T"})[1]
+    call("POST", f"/s/{s['sid']}/api/assets", {"static_root": str(bundle)})
+    with urllib.request.urlopen(daemon.url + f"/s/{s['sid']}/assets/index.html", timeout=5) as r:
+        assert r.headers["Cache-Control"] == "no-cache"
+        html = r.read().decode()
+    assert html.count('<link rel="apple-touch-icon" href="/_wc/icon.png">') == 1
+    assert html.index("/_wc/icon.png") < html.index("</head>")
