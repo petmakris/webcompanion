@@ -535,6 +535,8 @@ def _make_handler(daemon: Daemon):
                 return self._core_js()
             if path == "/_wc/favicon.svg":
                 return self._favicon()
+            if path == "/_wc/icon.png":
+                return self._icon()
             m = _SID_POLL_RE.match(path)
             if m:
                 return self._poll(m.group(1))
@@ -1156,6 +1158,12 @@ def _make_handler(daemon: Daemon):
 
         def _favicon(self) -> None:
             with _static_file("favicon.svg") as p:
+                self._serve_file(p)
+
+        def _icon(self) -> None:
+            # The favicon as a 192 px PNG: Chrome on Android makes a home-screen
+            # link's icon only from a PNG, never from the SVG.
+            with _static_file("icon.png") as p:
                 self._serve_file(p)
 
         def _index(self) -> None:

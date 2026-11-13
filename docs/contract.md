@@ -154,6 +154,7 @@ GET    /api/whoami
 GET    /api/sessions
 GET    /_wc/core.js
 GET    /_wc/favicon.svg
+GET    /_wc/icon.png
 POST   /api/sessions
 POST   /api/open
 GET    /api/speech/status
@@ -202,6 +203,7 @@ once URL-decoded. **write** means the ownership check applies.
 | GET | `/api/sessions` | (scope=all only) | List sessions. `?cwd=<path>&kind=<kind>` (cwd required) for one project; `?scope=all` for every session on the daemon (owner only). Each row: `{sid, slug, kind, cwd, title, state, url}`, where `state` is `live`, `finished` or `cancelled`. (`state` was added after contract 1 shipped; it is additive, so a client written against the original six keys reads them unchanged.) |
 | GET | `/_wc/core.js` | | The daemon's packaged browser runtime (shared JS every session's page loads). |
 | GET | `/_wc/favicon.svg` | | The tab icon every session's page links to. |
+| GET | `/_wc/icon.png` | | The same icon as a 192 px PNG, linked as the page's touch icon: Chrome on Android makes a home-screen link's icon only from a PNG. |
 | POST | `/api/sessions` | write | Create a session. Body: `{kind, cwd, title?, slug?, supersede?}`. `kind` and `cwd` are required (`400` otherwise). `supersede: true` marks every other live session of the same `kind` and `cwd` as finished. Returns `201 {sid, slug, kind, url, token}` — `token` is the daemon's write token, handed to whoever just created the session. |
 | POST | `/api/open` | write | Open a file in the user's editor. Body: `{file, line?}`. `file` is resolved and then must fall inside some existing session's `cwd` (`403` otherwise) — the daemon's only subprocess capability, and this containment check is its entire defence. `404` if not a file; `500` if the editor could not be launched. |
 | GET | `/api/speech/status` | write | Whether speech is set up, for a page deciding whether to offer read-aloud and dictation. Returns `{configured, claude, region?, reason?}`. `configured` means `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` are both set in `~/.claude/webcompanion/speech.env`; `claude` means the `claude` binary was found. Owner only, although it reads, because it tells a caller which Azure region the owner pays for. Never contains the key. |

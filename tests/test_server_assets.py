@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import urllib.request
+
 from webcompanion.config import Config, mint_token
 from webcompanion.server import Daemon
 
@@ -116,3 +118,15 @@ def test_a_registered_entry_cannot_inject_script_into_the_shell_page(tmp_path, c
     assert "<script>alert(document.domain)</script>" not in html
     assert "&lt;/script&gt;" in html and "&quot;" in html
     assert html.count("<script") == html.count("</script>")
+
+
+def test_every_page_links_a_png_icon_for_home_screen_links(call, daemon):
+    # Chrome on Android makes a home-screen link's icon only from a PNG: with the
+    # SVG favicon alone, a journey link showed a grey square (13 November 2026).
+    s = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p", "title": "T"})[1]
+    for page in (f"/s/{s['sid']}/", "/"):
+        html = call("GET", page)[1]
+        assert '<link rel="apple-touch-icon" href="/_wc/icon.png">' in html
+    with urllib.request.urlopen(daemon.url + "/_wc/icon.png", timeout=5) as r:
+        assert r.status == 200
+        assert r.read(8) == b"\x89PNG\r\n\x1a\n"
