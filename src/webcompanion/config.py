@@ -10,6 +10,10 @@ that quietly stops applying is worse than one that never existed.
 The file also carries the write token, which is why it is owner-only. The
 token must survive restarts: an always-on service that remints it on every
 start invalidates the IntelliJ plugin's credential mid-session.
+
+When the file names no token of its own, the token is the owner's shared
+password from ~/.config/shared-token (one value for all their services, typed
+from memory). A token in this file overrides it.
 """
 from __future__ import annotations
 
@@ -55,6 +59,20 @@ def config_path() -> Path:
 
 def mint_token() -> str:
     return secrets.token_urlsafe(32)
+
+
+def shared_token_path() -> Path:
+    """One password for the owner's own services, in a file only they can read.
+    A fixed path, like the config itself: a service never sees a shell's variables."""
+    return Path(os.path.expanduser("~/.config/shared-token"))
+
+
+def shared_token() -> str:
+    """The shared password, stripped, or "" when the file is missing or empty."""
+    try:
+        return shared_token_path().read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
 
 
 def load(path: Path | None = None) -> Config:
@@ -108,9 +126,11 @@ def load(path: Path | None = None) -> Config:
     login_raw = raw.get("tailscale_owner_login")
     tailscale_owner_login = login_raw.strip() if isinstance(login_raw, str) and login_raw.strip() else None
 
+    own_token = _str("token", "")
+    shared = "" if own_token else shared_token()
     return Config(
         port=_int("port", DEFAULT_PORT),
-        token=_str("token", ""),
+        token=own_token or shared,
         bind=_str("bind", DEFAULT_BIND),
         retention_days=_int("retention_days", None) if raw.get("retention_days") is not None else None,
         idle_expiry_hours=_int_or_none("idle_expiry_hours", DEFAULT_IDLE_EXPIRY_HOURS),
@@ -129,7 +149,8 @@ def write(cfg: Config, path: Path | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "port": cfg.port,
-        "token": cfg.token,
+        # The shared password is never copied in: its file stays the one place it lives.
+        "token": "" if cfg.token and cfg.token == shared_token() else cfg.token,
         "bind": cfg.bind,
         "retention_days": cfg.retention_days,
         "idle_expiry_hours": cfg.idle_expiry_hours,
