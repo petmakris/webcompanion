@@ -26,7 +26,7 @@ every client kind that talks to it.
   `^[a-z][a-z0-9_-]{0,63}$`.
 
   A kind is a free-form string as far as the daemon is concerned, but the
-  eight that exist have ONE canonical spelling each, and a client that pushes
+  nine that exist have ONE canonical spelling each, and a client that pushes
   a different one gets a separate, invisible partition rather than an error.
   They are, exactly:
 
@@ -39,6 +39,7 @@ every client kind that talks to it.
   show-diff
   atlas
   journey
+  draw
   ```
 
   Note the hyphen in `interactive-review`. `webcompanion migrate` derives a
@@ -57,9 +58,12 @@ every client kind that talks to it.
 
   `journey` is claude-annotate's `/journey`: one session per app (slug
   `mealy`, `billpod`, `tunatutor`), whose page is the app's journey canvas.
-  It is the one **persistent** kind: a session of it is meant to stay open
+  It is a **persistent** kind: a session of it is meant to stay open
   for good, so idle expiry never finishes it, retention never deletes it, and
   `webcompanion watch` never drops one of its events (see `/api/submit`).
+
+  `draw` is claude-annotate's `/draw`: one session, slug `draw`, whose page is
+  a drawing pad at a link that never changes. It is persistent too.
 - **Item** — one opaque JSON body addressed by a client-chosen string
   called an **anchor**. The daemon never inspects an item's shape; it
   stores the body, derives a version from its content hash, and hands both

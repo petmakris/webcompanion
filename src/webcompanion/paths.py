@@ -28,8 +28,9 @@ VALID_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 # for weeks, the only copy of what was said on them. Idle expiry never
 # finishes them, retention never deletes them, and `watch` never drops one of
 # their events (it re-emits until acked). `journey` is one canvas per app
-# (claude-annotate's /journey).
-PERSISTENT_KINDS = frozenset({"journey"})
+# (claude-annotate's /journey); `draw` is the one drawing pad at a fixed link
+# (claude-annotate's /draw).
+PERSISTENT_KINDS = frozenset({"journey", "draw"})
 VALID_SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 MARKER_FILE = "workspace.json"
