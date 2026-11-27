@@ -127,9 +127,13 @@ class Client:
         return body if isinstance(body, dict) else {}
 
     def create(self, kind: str, cwd: str, title: str = "", slug: str = "",
-               supersede: bool = False) -> dict:
+               supersede: bool = False, claude_session_id: str = "") -> dict:
         payload = {"kind": kind, "cwd": cwd, "title": title, "slug": slug,
                    "supersede": supersede}
+        if claude_session_id:
+            # The Claude session to wake by fleet message when a question is
+            # queued (server.py `_wake_for_event`, wake.py).
+            payload["claude_session_id"] = claude_session_id
         _, body = self._request("POST", "/api/sessions", payload)
         return body
 
@@ -172,11 +176,13 @@ class Client:
         self._request("POST", f"/s/{sid}/api/assets",
                        {"static_root": static_root, "entry": entry})
 
+    # `by: claude`: the CLI is Claude's; only an end the user makes on the
+    # page or in the IDE wakes the Claude session (server.py `_wake_on_end`).
     def finish(self, sid: str) -> None:
-        self._request("POST", f"/s/{sid}/api/finish")
+        self._request("POST", f"/s/{sid}/api/finish", {"by": "claude"})
 
     def cancel(self, sid: str) -> None:
-        self._request("POST", f"/s/{sid}/api/cancel")
+        self._request("POST", f"/s/{sid}/api/cancel", {"by": "claude"})
 
     def forget(self, sid: str, force: bool = False, kind: str = "") -> dict:
         """Delete a session and its whole workspace. Irreversible.

@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from webcompanion import CONTRACT, __version__
-from webcompanion import anchors, build, cleanup, events, gate, items, paths, speech, stream, threads, uploads
+from webcompanion import anchors, build, cleanup, events, gate, items, paths, speech, stream, threads, uploads, wake
 from webcompanion.atomic import write_text_atomic
 from webcompanion.config import Config
 from webcompanion.registry import Registry
@@ -52,6 +52,7 @@ _SID_STREAM_RE = re.compile(r"^/s/([^/]+)/stream$")
 _SID_FINISH_RE = re.compile(r"^/s/([^/]+)/api/finish$")
 _SID_CANCEL_RE = re.compile(r"^/s/([^/]+)/api/cancel$")
 _SID_UNFINISH_RE = re.compile(r"^/s/([^/]+)/api/unfinish$")
+_SID_WAKE_TO_RE = re.compile(r"^/s/([^/]+)/api/wake-to$")
 _SID_ITEMS_RE = re.compile(r"^/s/([^/]+)/items$")
 _SID_ITEM_RE = re.compile(r"^/s/([^/]+)/items/(.+)$")
 _SID_ASSETS_REGISTER_RE = re.compile(r"^/s/([^/]+)/api/assets$")
@@ -251,6 +252,8 @@ class Daemon:
         self.state_root = Path(state_root) if state_root else paths.state_root()
         self.registry = Registry(self.state_root)
         self.started_at = time.time()
+        # Whether the Claude session behind a session would get a wake message now.
+        self.listeners = wake.Listeners()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         # The second background thread this daemon ever spawns (the HTTP
@@ -621,6 +624,9 @@ def _make_handler(daemon: Daemon):
             m = _SID_UNFINISH_RE.match(path)
             if m:
                 return self._unfinish(m.group(1))
+            m = _SID_WAKE_TO_RE.match(path)
+            if m:
+                return self._wake_to(m.group(1))
             m = _SID_ASSETS_REGISTER_RE.match(path)
             if m:
                 resolved, dirs = self._session(m.group(1))
@@ -743,9 +749,32 @@ def _make_handler(daemon: Daemon):
             resolved, dirs = self._session(sid)
             if resolved is None:
                 return
-            _mark(Path(dirs["state_dir"]), _FINISHED_MARKER)
+            state_dir = Path(dirs["state_dir"])
+            was_live = not _is_terminal(state_dir)
+            _mark(state_dir, _FINISHED_MARKER)
             daemon.registry.note_change(resolved)
+            self._wake_on_end(resolved, dirs, state_dir, was_live, cancelled=False)
             self._json(200, {"ok": True})
+
+        def _wake_on_end(self, sid: str, dirs: dict, state_dir: Path, was_live: bool,
+                         *, cancelled: bool) -> None:
+            """Tell the Claude session that opened it when the USER ended a
+            session (the IDE's End or Dismiss). Claude's own `webcompanion
+            end` sends `by: claude` and is told nothing: it knows."""
+            if not was_live or self._body_cache().get("by") == "claude":
+                return
+            claude = wake.claude_session_of(state_dir)
+            if claude is None:
+                return
+            kind = daemon.registry.get_meta(sid).get("kind", "")
+            wake.send(state_dir, claude, wake.end_text(kind, sid, cancelled),
+                      what="cancelled" if cancelled else "finished")
+
+        def _body_cache(self) -> dict:
+            """The request body, read once (a second read of rfile blocks)."""
+            if not hasattr(self, "_cached_body"):
+                self._cached_body = self._body()
+            return self._cached_body
 
         def _forget(self, sid: str, dirs: dict, query: dict) -> None:
             """Delete a session outright: its registry row and its whole
@@ -801,8 +830,11 @@ def _make_handler(daemon: Daemon):
             resolved, dirs = self._session(sid)
             if resolved is None:
                 return
-            _mark(Path(dirs["state_dir"]), _CANCELLED_MARKER)
+            state_dir = Path(dirs["state_dir"])
+            was_live = not _is_terminal(state_dir)
+            _mark(state_dir, _CANCELLED_MARKER)
             daemon.registry.note_change(resolved)
+            self._wake_on_end(resolved, dirs, state_dir, was_live, cancelled=True)
             self._json(200, {"ok": True})
 
         def _unfinish(self, sid: str) -> None:
@@ -842,6 +874,26 @@ def _make_handler(daemon: Daemon):
             daemon.registry.note_change(resolved)
             self._json(200, {"ok": True})
 
+        def _wake_to(self, sid: str) -> None:
+            """Name the Claude session to wake by fleet message when a
+            question is queued for this session (wake.py). A push sends it on
+            create and on attach alike, so a session reopened from another
+            conversation wakes that one. Answers with what fleet says about
+            the Claude session now, so the push can tell it to join."""
+            if not self._require_owner():
+                return
+            resolved, dirs = self._session(sid)
+            if resolved is None:
+                return
+            claude = self._body().get("claude_session_id")
+            if not wake.valid_session_id(claude):
+                self._text(400, "claude_session_id must be a Claude Code session id")
+                return
+            wake.remember(Path(dirs["state_dir"]), claude)
+            daemon.registry.note_change(resolved)
+            self._json(200, {"ok": True, "claude_session_id": claude,
+                             "listener": daemon.listeners.get(claude, wait=True)})
+
         def _supersede_siblings(self, kind: str, cwd: str, sid: str) -> None:
             """End the caller's other live sessions of this kind and cwd.
 
@@ -870,6 +922,12 @@ def _make_handler(daemon: Daemon):
             if not cwd:
                 self._text(400, "cwd is required")
                 return
+            claude = payload.get("claude_session_id")
+            if claude in (None, ""):
+                claude = None
+            elif not wake.valid_session_id(claude):
+                self._text(400, "claude_session_id must be a Claude Code session id")
+                return
             sid = daemon.registry.make_sid()
             try:
                 dirs = paths.make_session_dirs(daemon.cfg, kind, sid)
@@ -882,6 +940,9 @@ def _make_handler(daemon: Daemon):
                 cwd, str(payload.get("slug") or ""),
             )
             paths.write_marker(paths.base_of(dirs), sid, kind, cwd)
+            if claude:
+                # The session to wake when a question is queued (wake.py).
+                wake.remember(Path(dirs["state_dir"]), claude)
             # supersede replaces the per-skill class attribute the five
             # servers each set: annotate ends its older sessions for the same
             # cwd, deck does not.
@@ -1254,14 +1315,34 @@ def _make_handler(daemon: Daemon):
                 "anchor": anchor, "text": text, "images": image_refs,
             })
             daemon.registry.note_change(sid)
+            self._wake_for_event(sid, dirs, event_id)
             self._json(202, {"event_id": event_id})
+
+        def _wake_for_event(self, sid: str, dirs: dict, event_id: str) -> None:
+            """A session opened with a Claude session id is woken by a fleet
+            message (wake.py), unless a watcher is listening: it prints the
+            event itself, and two doorbells would get two answers."""
+            state_dir = Path(dirs["state_dir"])
+            claude = wake.claude_session_of(state_dir)
+            if claude is None or _is_terminal(state_dir):
+                return
+            seen = _watcher_seen_at(state_dir)
+            stopped = _watcher_stopped_at(state_dir)
+            if seen is not None and stopped is None and time.time() - seen < wake.WATCHER_FRESH_S:
+                return
+            kind = daemon.registry.get_meta(sid).get("kind", "")
+            wake.send(state_dir, claude, wake.event_text(kind, sid, event_id), what="event")
 
         def _poll(self, sid: str) -> None:
             resolved, dirs = self._session(sid)
             if resolved is None:
                 return
             state_dir = Path(dirs["state_dir"])
+            claude = wake.claude_session_of(state_dir)
             self._json(200, {
+                # Set for a session woken by message: {via, member, alive,
+                # checked_at}. alive is None until fleet first answered.
+                "listener": daemon.listeners.get(claude) if claude else None,
                 "finished": _is_marked(state_dir, _FINISHED_MARKER),
                 "cancelled": _is_marked(state_dir, _CANCELLED_MARKER),
                 "watcher_seen_at": _watcher_seen_at(state_dir),
