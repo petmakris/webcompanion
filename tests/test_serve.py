@@ -152,8 +152,13 @@ def _port_with_residue_but_no_listener():
     """A port whose listener is gone but whose connections are still in the
     kernel's table. This is what an open browser tab leaves behind: every page
     holds an SSE connection, and the sockets outlive the daemon that served
-    them."""
+    them.
+
+    The listener sets SO_REUSEADDR, as the daemon's own ThreadingHTTPServer
+    does, so the leftover sockets carry it as real residue would. Linux refuses
+    a later SO_REUSEADDR bind beside a socket that lacks it; macOS does not."""
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", 0))
     listener.listen(1)
     port = listener.getsockname()[1]
