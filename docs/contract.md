@@ -40,6 +40,7 @@ every client kind that talks to it.
   atlas
   journey
   draw
+  icons
   ```
 
   Note the hyphen in `interactive-review`. `webcompanion migrate` derives a
@@ -64,6 +65,12 @@ every client kind that talks to it.
 
   `draw` is claude-annotate's `/draw`: one session, slug `draw`, whose page is
   a drawing pad at a link that never changes. It is persistent too.
+
+  `icons` is claude-annotate's `/icons`: one session, slug `icons`, whose page
+  is the picture library picker at a link that never changes. A request on it
+  (an item `req-<id>`, answered by an item `ans-<id>`) can wait for days, so
+  it is persistent too. Its page writes items only and never calls
+  `/api/submit`.
 - **Item** — one opaque JSON body addressed by a client-chosen string
   called an **anchor**. The daemon never inspects an item's shape; it
   stores the body, derives a version from its content hash, and hands both

@@ -533,3 +533,7 @@ def test_retention_never_deletes_a_journey_session(tmp_path):
     assert cleanup.expire(cfg, reg) == 1
     assert paths.base_of(journey).is_dir()
     assert not paths.base_of(other).exists()
+
+
+def test_icons_is_a_persistent_kind():
+    assert paths.PERSISTENT_KINDS == frozenset({"journey", "draw", "icons"})
