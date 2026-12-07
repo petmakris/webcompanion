@@ -217,6 +217,13 @@ def test_wake_to_answers_whether_the_session_runs(call, claude):
     assert body["listener"]["member"] is True and body["listener"]["alive"] is True
 
 
+def test_wake_to_reads_fresh_after_the_session_ended(call, claude):
+    _, s = call("POST", "/api/sessions", {"kind": "walkthrough", "cwd": "/proj"})
+    assert call("POST", f"/s/{s['sid']}/api/wake-to", {"claude_session_id": CLAUDE})[1]["listener"]["alive"] is True
+    claude.stop()
+    assert call("POST", f"/s/{s['sid']}/api/wake-to", {"claude_session_id": CLAUDE})[1]["listener"]["alive"] is False
+
+
 def test_wake_to_never_says_member_false(call, claude):
     """claude-annotate's push reads member False as "run `fleet join`"."""
     for f in claude.sessions.glob("*.json"):

@@ -256,10 +256,10 @@ class Listeners:
 
     def get(self, claude_session_id: str, *, wait: bool = False) -> dict:
         """The last answer (alive None while none came yet), asking again
-        behind it when it is older than the ttl."""
+        behind it when it is older than the ttl. `wait` reads it fresh now."""
         with self.lock:
             last = self.seen.get(claude_session_id)
-            stale = last is None or time.time() - last["checked_at"] > self.ttl
+            stale = wait or last is None or time.time() - last["checked_at"] > self.ttl
             start = stale and claude_session_id not in self.busy
             if start:
                 self.busy.add(claude_session_id)
