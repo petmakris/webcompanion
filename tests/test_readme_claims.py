@@ -54,6 +54,7 @@ def _canonical(path: str) -> str:
     missing or extra ROUTE is.
     """
     path = re.sub(r"\{[^}]+\}|<[^>]+>", "*", path)
+    path = path.replace("\\.", ".")  # a server regex escapes a literal dot
     return path.split("?")[0].rstrip("/") or "/"
 
 
