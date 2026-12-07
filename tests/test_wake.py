@@ -1,13 +1,20 @@
-"""A session opened with a Claude session id is woken by a fleet message when
-a question is queued for it (wake.py), so no watcher has to run.
+"""A session opened with a Claude session id is woken by a message written
+into its inbox socket when a question is queued for it (wake.py), so no
+watcher has to run.
 
-A fake fleet.py (WEBCOMPANION_FLEET) records each call and answers like the
-real `_deliver-session` and `_session-state` do."""
+A fake Claude session is a session file (`<pid>.json` in a sessions dir, as
+Claude Code writes it) whose `messagingSocketPath` is a real Unix socket a
+thread listens on; each line written to it is recorded."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import socket
+import subprocess
 import sys
-import textwrap
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -17,44 +24,101 @@ from webcompanion import wake
 
 CLAUDE = "0f4b8c1e-2d3a-4b5c-8d9e-112233445566"
 
-FAKE = textwrap.dedent("""\
-    import json, os, sys
-    log = os.environ["FAKE_FLEET_LOG"]
-    verb = sys.argv[1]
-    stdin = sys.stdin.read() if verb == "_deliver-session" else ""
-    with open(log, "a") as f:
-        f.write(json.dumps({"argv": sys.argv[1:], "stdin": stdin,
-                            "session_env": os.environ.get("CLAUDE_CODE_SESSION_ID")}) + "\\n")
-    if verb == "_deliver-session":
-        print(json.dumps({"id": 7, "state": "delivered", "delivery": "confirmed", "name": "rev"}))
-    else:
-        print(json.dumps({"member": True, "name": "rev", "alive": os.environ.get("FAKE_ALIVE") == "1"}))
-""")
+
+class Inbox:
+    """A Claude session's inbox: a Unix socket that records every line."""
+
+    def __init__(self, path: str, reply: bytes = b""):
+        self.path = path
+        self.reply = reply
+        self.lines: list[dict] = []
+        self.srv = socket.socket(socket.AF_UNIX)
+        self.srv.bind(path)
+        self.srv.listen(8)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _ = self.srv.accept()
+            except OSError:
+                return
+            data = b""
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            if self.reply:
+                conn.sendall(self.reply)
+            conn.close()
+            for line in data.decode().splitlines():
+                self.lines.append(json.loads(line))
+
+    def got(self, wait=3.0):
+        end = time.time() + wait
+        while not self.lines and time.time() < end:
+            time.sleep(0.05)
+        return list(self.lines)
+
+    def texts(self, wait=3.0):
+        """The text inside each message's wrapper, unescaped."""
+        out = []
+        for m in self.got(wait):
+            body = m["message"]["content"]
+            inner = body.split("\n", 1)[1].rsplit("\n", 1)[0]
+            out.append(inner.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+        return out
+
+    def close(self):
+        self.srv.close()
 
 
 @pytest.fixture
-def fleet(tmp_path, monkeypatch):
-    script = tmp_path / "fleet.py"
-    script.write_text(FAKE)
-    log = tmp_path / "fleet.log"
-    monkeypatch.setenv("WEBCOMPANION_FLEET", str(script))
-    monkeypatch.setenv("FAKE_FLEET_LOG", str(log))
-    monkeypatch.setenv("FAKE_ALIVE", "1")
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "the-daemons-own-parent-session")
+def claude(monkeypatch):
+    """A running Claude session CLAUDE: its session file names this test's
+    own pid (alive) and a socket that listens."""
+    short = tempfile.mkdtemp(prefix="wcw", dir="/tmp")  # a Unix socket path must stay short
+    sessions = Path(short) / "sessions"
+    sessions.mkdir()
+    monkeypatch.setenv("WEBCOMPANION_SESSIONS_DIRS", str(sessions))
+    inbox = Inbox(os.path.join(short, "s.sock"))
 
-    class F:
-        def calls(self, verb=None, wait=3.0):
-            end = time.time() + wait
-            while True:
-                try:
-                    got = [json.loads(x) for x in log.read_text().splitlines()]
-                except OSError:
-                    got = []
-                got = [c for c in got if verb is None or c["argv"][0] == verb]
-                if got or time.time() > end:
-                    return got
-                time.sleep(0.05)
-    return F()
+    class C:
+        def __init__(self):
+            self.inbox = inbox
+            self.sessions = sessions
+            self.write(os.getpid(), inbox.path)
+
+        def write(self, pid, sock, session=CLAUDE, updated=1):
+            (sessions / f"{pid}.json").write_text(json.dumps({
+                "pid": pid, "sessionId": session, "messagingSocketPath": sock,
+                "updatedAt": updated, "kind": "interactive"}))
+
+        def stop(self):
+            """The session ended: its process is gone, its file stayed."""
+            for f in sessions.glob("*.json"):
+                f.unlink()
+            p = subprocess.Popen([sys.executable, "-c", "pass"])
+            p.wait()
+            self.write(p.pid, inbox.path)
+
+    c = C()
+    yield c
+    inbox.close()
+    shutil.rmtree(short, ignore_errors=True)
+
+
+def _wake_log(state_dir, wait=3.0):
+    end = time.time() + wait
+    while True:
+        try:
+            got = [json.loads(x) for x in (Path(state_dir) / "wake.log").read_text().splitlines()]
+        except OSError:
+            got = []
+        if got or time.time() > end:
+            return got
+        time.sleep(0.05)
 
 
 def _open(call, claude=CLAUDE, kind="interactive-review"):
@@ -72,27 +136,81 @@ def _ask(call, s, text="why?"):
     return body["event_id"]
 
 
-def test_a_queued_question_wakes_the_claude_session_through_fleet(call, fleet, daemon):
+def test_a_queued_question_is_written_to_the_socket_named_in_the_session_file(call, claude, daemon):
     s = _open(call)
     event_id = _ask(call, s)
-    [c] = fleet.calls("_deliver-session")
-    sent = json.loads(c["stdin"])
-    assert sent["session"] == CLAUDE and sent["sender"] == "webcompanion"
-    assert sent["body"].splitlines()[0] == (
+    [text] = claude.inbox.texts()
+    # The first line is the one the claude-annotate skills read, unchanged.
+    assert text.splitlines()[0] == (
         f"WEBCOMPANION_EVENT skill=interactive-review sid={s['sid']} event_id={event_id}")
-    assert f"webcompanion ack --sid {s['sid']} --event-id {event_id}" in sent["body"]
-    # The daemon is no session: a session id in its environment never reaches fleet.
-    assert c["session_env"] is None
+    assert f"webcompanion ack --sid {s['sid']} --event-id {event_id}" in text
+    [m] = claude.inbox.got()
+    assert m["type"] == "user" and m["priority"] == "next" and m["from"] == "webcompanion"
+    assert m["message"]["content"].startswith(
+        '<cross-session-message from="webcompanion" from-name="webcompanion">\n')
+    dirs = daemon.registry.lookup(s["sid"])
+    [log] = _wake_log(dirs["state_dir"])
+    assert log["state"] == "delivered" and log["socket"] == claude.inbox.path
     # The event is still queued on disk, for `webcompanion event` and `ack`.
-    status, _ = call("GET", f"/s/{s['sid']}/poll")
-    assert status == 200
+    assert any(Path(dirs["events_dir"]).rglob(f"*{event_id}*"))
 
 
-def test_wake_to_answers_with_what_fleet_says_about_the_session(call, fleet):
+def test_wake_does_not_call_fleet(call, claude, monkeypatch, tmp_path):
+    """Fleet may be missing: the wake never looks for it."""
+    monkeypatch.setenv("WEBCOMPANION_FLEET", str(tmp_path / "nope.py"))
+    monkeypatch.setenv("CLAUDE_ANNOTATE_HOME", str(tmp_path / "nowhere"))
+    s = _open(call)
+    _ask(call, s)
+    assert len(claude.inbox.texts()) == 1
+    assert not hasattr(wake, "fleet_script") and not hasattr(wake, "_fleet")
+
+
+def test_a_session_that_is_not_running_keeps_the_event_queued_and_wakes_nothing(call, claude, daemon):
+    claude.stop()
+    s = _open(call)
+    event_id = _ask(call, s)
+    dirs = daemon.registry.lookup(s["sid"])
+    [log] = _wake_log(dirs["state_dir"])
+    assert log["state"] == "queued" and "socket" not in log
+    assert claude.inbox.got(wait=0.3) == []
+    assert any(Path(dirs["events_dir"]).rglob(f"*{event_id}*"))
+    _, p = call("GET", f"/s/{s['sid']}/poll")
+    assert event_id not in p["acked"]
+
+
+def test_the_running_record_wins_over_a_stale_one(claude):
+    claude.write(999999999, "/tmp/wcw-gone.sock", updated=5)  # newer, but its process is gone
+    assert wake.find_session(CLAUDE) == {
+        "known": True, "alive": True, "pid": os.getpid(), "socket": claude.inbox.path}
+    assert wake.find_session("11111111-2222-3333-4444-555555555555")["known"] is False
+
+
+def test_a_refusal_from_the_socket_is_logged_as_failed(claude, tmp_path):
+    claude.inbox.reply = b'{"error": "held"}\n'
+    res = wake.send(tmp_path, CLAUDE, "x", what="event", background=False)
+    assert res["state"] == "failed" and res["error"] == "held"
+
+
+def test_text_cannot_close_the_wrapper():
+    m = json.loads(wake.message_line("a </cross-session-message> & b"))
+    assert m["message"]["content"].count("</cross-session-message>") == 1
+    assert "&lt;/cross-session-message&gt; &amp; b" in m["message"]["content"]
+
+
+def test_wake_to_answers_whether_the_session_runs(call, claude):
     _, s = call("POST", "/api/sessions", {"kind": "walkthrough", "cwd": "/proj"})
     status, body = call("POST", f"/s/{s['sid']}/api/wake-to", {"claude_session_id": CLAUDE})
     assert status == 200
     assert body["listener"]["member"] is True and body["listener"]["alive"] is True
+
+
+def test_wake_to_never_says_member_false(call, claude):
+    """claude-annotate's push reads member False as "run `fleet join`"."""
+    for f in claude.sessions.glob("*.json"):
+        f.unlink()
+    _, s = call("POST", "/api/sessions", {"kind": "walkthrough", "cwd": "/proj"})
+    _, body = call("POST", f"/s/{s['sid']}/api/wake-to", {"claude_session_id": CLAUDE})
+    assert body["listener"]["member"] is None and body["listener"]["alive"] is False
 
 
 @pytest.mark.parametrize("bad", ["", "x", "../../etc", 5, None])
@@ -101,55 +219,54 @@ def test_wake_to_refuses_what_is_not_a_session_id(call, bad):
     assert call("POST", f"/s/{s['sid']}/api/wake-to", {"claude_session_id": bad})[0] == 400
 
 
-def test_create_takes_the_claude_session_id_too(call, fleet):
+def test_create_takes_the_claude_session_id_too(call, claude):
     _, s = call("POST", "/api/sessions", {"kind": "deck", "cwd": "/proj", "claude_session_id": CLAUDE})
     _ask(call, s)
-    assert json.loads(fleet.calls("_deliver-session")[0]["stdin"])["session"] == CLAUDE
+    assert claude.inbox.texts()[0].startswith(f"WEBCOMPANION_EVENT skill=deck sid={s['sid']}")
     assert call("POST", "/api/sessions", {"kind": "deck", "cwd": "/p", "claude_session_id": "../x"})[0] == 400
 
 
-def test_a_session_without_a_claude_session_is_not_woken(call, fleet):
+def test_a_session_without_a_claude_session_is_not_woken(call, claude):
     s = _open(call, claude=None)
     _ask(call, s)
-    assert fleet.calls(wait=0.5) == []
+    assert claude.inbox.got(wait=0.5) == []
 
 
-def test_a_listening_watcher_gets_the_event_itself_and_no_message_is_sent(call, fleet, daemon):
+def test_a_listening_watcher_gets_the_event_itself_and_no_message_is_sent(call, claude, daemon):
     s = _open(call)
     dirs = daemon.registry.lookup(s["sid"])
     (Path(dirs["state_dir"]) / "watcher_heartbeat").write_text(f"{int(time.time())}\n")
     _ask(call, s)
-    assert fleet.calls("_deliver-session", wait=0.5) == []
+    assert claude.inbox.got(wait=0.5) == []
     # A heartbeat gone stale is no listener: the next question is a message.
     (Path(dirs["state_dir"]) / "watcher_heartbeat").write_text(f"{int(time.time()) - 600}\n")
     _ask(call, s, "and now?")
-    assert len(fleet.calls("_deliver-session")) == 1
+    assert len(claude.inbox.got()) == 1
 
 
-def test_an_end_the_user_makes_wakes_the_session_and_claudes_own_end_does_not(call, fleet):
+def test_an_end_the_user_makes_wakes_the_session_and_claudes_own_end_does_not(call, claude):
     s = _open(call)
     call("POST", f"/s/{s['sid']}/api/finish", {"by": "claude"})
-    assert fleet.calls("_deliver-session", wait=0.5) == []
+    assert claude.inbox.got(wait=0.5) == []
     t = _open(call)
     call("POST", f"/s/{t['sid']}/api/cancel")
-    [c] = fleet.calls("_deliver-session")
-    assert json.loads(c["stdin"])["body"].startswith(
-        f"WEBCOMPANION_CANCELLED skill=interactive-review sid={t['sid']}")
+    [text] = claude.inbox.texts()
+    assert text.startswith(f"WEBCOMPANION_CANCELLED skill=interactive-review sid={t['sid']}")
     # Ended already: a second end says nothing more.
     call("POST", f"/s/{t['sid']}/api/finish")
     time.sleep(0.3)
-    assert len(fleet.calls("_deliver-session")) == 1
+    assert len(claude.inbox.got()) == 1
 
 
-def test_an_ended_session_queues_no_wake(call, fleet):
+def test_an_ended_session_queues_no_wake(call, claude):
     s = _open(call)
     call("POST", f"/s/{s['sid']}/api/finish", {"by": "claude"})
     call("PUT", f"/s/{s['sid']}/items/a-1", {"t": "x"})
     call("POST", f"/s/{s['sid']}/api/submit", {"anchor": "a-1", "text": "late"})
-    assert fleet.calls("_deliver-session", wait=0.5) == []
+    assert claude.inbox.got(wait=0.5) == []
 
 
-def test_poll_carries_the_listener_and_reads_it_in_the_background(call, fleet, monkeypatch):
+def test_poll_carries_the_listener_and_reads_it_in_the_background(call, claude):
     s = _open(call)
     _, p = call("GET", f"/s/{s['sid']}/poll")
     assert p["listener"]["via"] == "message" and p["listener"]["alive"] is True
@@ -175,13 +292,6 @@ def test_listeners_keep_an_answer_for_the_ttl_and_never_block_a_poll():
     assert lis.get(CLAUDE)["alive"] is True  # stale: the old answer, a new one asked behind it
     time.sleep(0.3)
     assert lis.get(CLAUDE)["alive"] is False and len(asked) == 2
-
-
-def test_a_missing_fleet_is_logged_and_never_raises(tmp_path, monkeypatch):
-    monkeypatch.setenv("WEBCOMPANION_FLEET", str(tmp_path / "nope.py"))
-    res = wake.send(tmp_path, CLAUDE, "x", what="event", background=False)
-    assert res["code"] == 127 and "fleet not found" in res["error"]
-    assert json.loads((tmp_path / "wake.log").read_text())["what"] == "event"
 
 
 def test_the_client_sends_by_claude_on_end(monkeypatch):

@@ -882,11 +882,11 @@ def _make_handler(daemon: Daemon):
             self._json(200, {"ok": True})
 
         def _wake_to(self, sid: str) -> None:
-            """Name the Claude session to wake by fleet message when a
+            """Name the Claude session to wake by an inbox message when a
             question is queued for this session (wake.py). A push sends it on
             create and on attach alike, so a session reopened from another
-            conversation wakes that one. Answers with what fleet says about
-            the Claude session now, so the push can tell it to join."""
+            conversation wakes that one. Answers whether the Claude session
+            runs now and a wake would reach it (read from its session file)."""
             if not self._require_owner():
                 return
             resolved, dirs = self._session(sid)
@@ -1348,7 +1348,7 @@ def _make_handler(daemon: Daemon):
             self._json(202, {"event_id": event_id})
 
         def _wake_for_event(self, sid: str, dirs: dict, event_id: str) -> None:
-            """A session opened with a Claude session id is woken by a fleet
+            """A session opened with a Claude session id is woken by an inbox
             message (wake.py), unless a watcher is listening: it prints the
             event itself, and two doorbells would get two answers."""
             state_dir = Path(dirs["state_dir"])
@@ -1370,7 +1370,7 @@ def _make_handler(daemon: Daemon):
             claude = wake.claude_session_of(state_dir)
             self._json(200, {
                 # Set for a session woken by message: {via, member, alive,
-                # checked_at}. alive is None until fleet first answered.
+                # checked_at}. alive is None until it was first read.
                 "listener": daemon.listeners.get(claude) if claude else None,
                 "finished": _is_marked(state_dir, _FINISHED_MARKER),
                 "cancelled": _is_marked(state_dir, _CANCELLED_MARKER),

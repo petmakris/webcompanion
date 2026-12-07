@@ -131,7 +131,7 @@ class Client:
         payload = {"kind": kind, "cwd": cwd, "title": title, "slug": slug,
                    "supersede": supersede}
         if claude_session_id:
-            # The Claude session to wake by fleet message when a question is
+            # The Claude session to wake by inbox message when a question is
             # queued (server.py `_wake_for_event`, wake.py).
             payload["claude_session_id"] = claude_session_id
         _, body = self._request("POST", "/api/sessions", payload)

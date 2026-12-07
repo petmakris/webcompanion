@@ -1,30 +1,32 @@
-"""Wake the Claude session that opened a session, by a fleet message.
+"""Wake the Claude session that opened a session, by a message to its inbox.
 
 A session created with `claude_session_id` does not need a running
-`webcompanion watch`. When a question is queued for it, the daemon asks fleet
-(claude-annotate's `fleet/fleet.py`, the code that delivers a fleet tell) to
-post one message to that Claude session's inbox socket. A message reaches an
-idle session with nothing running in it, so there is no Monitor to expire and
-no heartbeat to go stale. Fleet stores the message; when the session is not
-running it waits and is delivered when the session joins the fleet again.
+`webcompanion watch`. When a question is queued for it, the daemon writes one
+message into that Claude session's inbox socket. A message reaches an idle
+session with nothing running in it, so there is no Monitor to expire and no
+heartbeat to go stale.
 
-This module never posts to a socket itself: delivery, its check in the
-transcript and its fallback are fleet's (`fleet _deliver-session`), so there is
-one copy of that code. It only finds fleet, runs it in the background, and
-keeps a log of what fleet answered (`wake.log` in the session's state dir).
+The socket is found from Claude Code's own per-process session files
+(`~/.claude*/sessions/<pid>.json`, each holding `pid`, `sessionId` and
+`messagingSocketPath`). The line written is the one fleet's `post()` writes
+(claude-annotate `fleet/fleet.py`), copied here so webcompanion needs no fleet.
 
-The skill reads the event exactly as before (`webcompanion event`) and acks it
-(`webcompanion ack`); the message is only the doorbell.
+When the Claude session is not running, nothing is sent: the event stays
+queued in the session's state dir, and the skill reads it with
+`webcompanion event` and acks it with `webcompanion ack` when it runs again.
+Each attempt is a line of `wake.log` in the session's state dir.
 """
 from __future__ import annotations
 
+import glob
 import json
 import os
 import re
-import subprocess
+import socket
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from webcompanion.atomic import write_text_atomic
@@ -38,7 +40,7 @@ SESSION_ID_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z-]{7,63}$")
 # so a message on top would make the session answer twice.
 WATCHER_FRESH_S = 15
 STATE_TTL_S = 10.0
-FLEET_TIMEOUT_S = 60
+SOCKET_TIMEOUT_S = 5
 
 
 def valid_session_id(value) -> bool:
@@ -57,38 +59,111 @@ def claude_session_of(state_dir: Path) -> str | None:
     return value if valid_session_id(value) else None
 
 
-def fleet_script() -> str | None:
-    """fleet.py: WEBCOMPANION_FLEET, else the claude-annotate checkout
-    ($CLAUDE_ANNOTATE_HOME, else ~/projects/claude-annotate). The service runs
-    without a login PATH, so `fleet` on PATH is not looked for."""
-    given = os.environ.get("WEBCOMPANION_FLEET")
-    if given:
-        return given if Path(given).is_file() else None
-    home = os.environ.get("CLAUDE_ANNOTATE_HOME") or str(Path.home() / "projects" / "claude-annotate")
-    p = Path(home) / "fleet" / "fleet.py"
-    return str(p) if p.is_file() else None
+def sessions_dirs() -> list[Path]:
+    """Where Claude Code keeps its per-process session files:
+    WEBCOMPANION_SESSIONS_DIRS (paths joined by os.pathsep), else every
+    `~/.claude*/sessions` (one per account's config dir)."""
+    given = os.environ.get("WEBCOMPANION_SESSIONS_DIRS")
+    if given is not None:
+        return [Path(d) for d in given.split(os.pathsep) if d]
+    return sorted(Path(d) for d in glob.glob(str(Path.home() / ".claude*" / "sessions")))
 
 
-def _env() -> dict:
-    env = dict(os.environ)
-    # The daemon is no session; a session's ids leaking in would make fleet
-    # act as that session.
-    for k in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET",
-              "CLAUDE_CODE_MESSAGING_TOKEN", "FLEET_JOIN_NAME", "FLEET_AS"):
-        env.pop(k, None)
-    return env
-
-
-def _fleet(args: list[str], stdin: str | None = None) -> tuple[int, str, str]:
-    script = fleet_script()
-    if script is None:
-        return 127, "", "fleet not found (set WEBCOMPANION_FLEET or CLAUDE_ANNOTATE_HOME)"
+def pid_running(pid) -> bool:
     try:
-        r = subprocess.run([sys.executable, script] + args, input=stdin, capture_output=True,
-                           text=True, timeout=FLEET_TIMEOUT_S, env=_env())
-    except (OSError, subprocess.SubprocessError) as e:
-        return 1, "", f"could not run fleet: {e}"
-    return r.returncode, r.stdout, r.stderr
+        os.kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, ValueError, TypeError, OverflowError):
+        return isinstance(pid, int) and pid > 0
+    return True
+
+
+def session_records(claude_session_id: str) -> list[dict]:
+    """Every session file naming this Claude session, newest first."""
+    out = []
+    for d in sessions_dirs():
+        for f in d.glob("*.json"):
+            try:
+                info = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(info, dict) and info.get("sessionId") == claude_session_id:
+                out.append(info)
+    out.sort(key=lambda i: i.get("updatedAt") or 0, reverse=True)
+    return out
+
+
+def find_session(claude_session_id: str) -> dict:
+    """{known, alive, pid, socket}: whether a session file names the session,
+    whether its process runs, and the inbox socket a wake would be written to
+    (None when it is not running)."""
+    records = session_records(claude_session_id)
+    for info in records:
+        sock = info.get("messagingSocketPath")
+        if pid_running(info.get("pid")) and isinstance(sock, str) and sock and os.path.exists(sock):
+            return {"known": True, "alive": True, "pid": info.get("pid"), "socket": sock}
+    return {"known": bool(records), "alive": False, "pid": None, "socket": None}
+
+
+def _attr(s) -> str:
+    return str(s).replace('"', "'").replace("<", "(").replace(">", ")").replace("\n", " ")
+
+
+ERROR_TYPES = ("error", "refused", "rejected", "denied", "held", "not_sent")
+
+
+def reply_problem(raw: bytes) -> str | None:
+    """Why a socket reply says the message was not taken, or None. Only an
+    explicit refusal counts: a JSON line with `error`, `ok` false or an
+    error-like `type` (fleet's `reply_problem`)."""
+    for line in raw.decode("utf-8", "replace").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(r, dict):
+            continue
+        if r.get("error"):
+            e = r["error"]
+            return str(e.get("message") or e if isinstance(e, dict) else e)[:200]
+        if r.get("ok") is False or str(r.get("type") or r.get("status") or "").lower() in ERROR_TYPES:
+            return str(r.get("message") or r.get("reason") or r.get("type") or r.get("status"))[:200]
+    return None
+
+
+def message_line(text: str, sender: str = SENDER) -> str:
+    """The one JSON line an inbox socket takes, as fleet's `post()` writes it.
+    < > & in the text are escaped so it cannot close the wrapper."""
+    body = '<cross-session-message from="%s" from-name="%s">\n%s\n</cross-session-message>' % (
+        _attr(sender), _attr(sender),
+        text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+    msg = {"msgV": 1, "msg_id": str(uuid.uuid4()), "type": "user",
+           "message": {"role": "user", "content": body}, "priority": "next", "from": sender}
+    return json.dumps(msg) + "\n"
+
+
+def post(path: str, text: str) -> tuple[bool, str]:
+    """Write one message into an inbox socket -> (written, why not). The socket
+    takes it without an auth line on macOS and Linux, so none is sent."""
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(SOCKET_TIMEOUT_S)
+    raw = b""
+    try:
+        s.connect(path)
+        s.sendall(message_line(text).encode())
+        try:
+            s.shutdown(socket.SHUT_WR)
+            s.settimeout(0.5)
+            raw = s.recv(4096)
+        except OSError:
+            pass
+    except OSError as e:
+        return False, f"the inbox socket refused the connection ({e})"
+    finally:
+        s.close()
+    why = reply_problem(raw)
+    return (False, why) if why else (True, "")
 
 
 def _log(state_dir: Path, entry: dict) -> None:
@@ -113,25 +188,29 @@ def end_text(kind: str, sid: str, cancelled: bool) -> str:
             f"The user ended the {kind} session from its page. Handle it as the skill says.")
 
 
+WAKE_NOTE = ("(Sent by the webcompanion daemon straight to this session, "
+             "not through fleet: there is no fleet message to ack.)")
+
+
 def send(state_dir: Path, claude_session_id: str, body: str, *, what: str,
          background: bool = True):
-    """Post `body` to the Claude session through fleet. In a thread by
-    default, so a route answers at once: fleet waits up to a few seconds to
-    see the message in the transcript."""
+    """Write `body` into the Claude session's inbox socket. A session that is
+    not running gets nothing: its event stays queued for `webcompanion event`.
+    In a thread by default, so a route answers at once."""
     def run():
-        payload = json.dumps({"session": claude_session_id, "sender": SENDER, "body": body})
-        code, out, err = _fleet(["_deliver-session"], payload)
-        result: dict = {"what": what, "session": claude_session_id, "code": code}
-        try:
-            result.update(json.loads(out.strip().splitlines()[-1]))
-        except (ValueError, IndexError):
-            result["error"] = (err or out).strip()[-500:]
-        if code != 0 and "error" not in result:
-            result["error"] = (err or out).strip()[-500:]
+        result: dict = {"what": what, "session": claude_session_id}
+        found = find_session(claude_session_id)
+        if not found["alive"]:
+            result.update(state="queued", reason="the session is not running")
+        else:
+            written, why = post(found["socket"], body + "\n" + WAKE_NOTE)
+            result.update(pid=found["pid"], socket=found["socket"])
+            if written:
+                result["state"] = "delivered"
+            else:
+                result.update(state="failed", error=why)
+                print(f"webcompanion: could not wake {claude_session_id}: {why}", file=sys.stderr)
         _log(state_dir, result)
-        if code != 0:
-            print(f"webcompanion: could not wake {claude_session_id}: "
-                  f"{result.get('error')}", file=sys.stderr)
         return result
     if not background:
         return run()
@@ -142,8 +221,8 @@ def send(state_dir: Path, claude_session_id: str, body: str, *, what: str,
 
 class Listeners:
     """Whether the Claude session behind a session would get a message now,
-    as fleet says (`fleet _session-state`). Read in the background and kept
-    for STATE_TTL_S, so a /poll never waits on `claude agents --json`."""
+    read from the session files (`find_session`). Read in the background and
+    kept for STATE_TTL_S, so a /poll never waits on a disk scan."""
 
     def __init__(self, ttl: float = STATE_TTL_S, fetch=None):
         self.ttl = ttl
@@ -154,13 +233,11 @@ class Listeners:
 
     @staticmethod
     def _fetch(claude_session_id: str) -> dict:
-        code, out, err = _fleet(["_session-state", claude_session_id])
-        if code != 0:
-            return {"member": None, "alive": None, "error": (err or out).strip()[-300:]}
-        try:
-            return json.loads(out.strip().splitlines()[-1])
-        except (ValueError, IndexError):
-            return {"member": None, "alive": None, "error": "unreadable answer from fleet"}
+        found = find_session(claude_session_id)
+        # `member` stays in the answer for old readers. It is never False:
+        # claude-annotate's push reads False as "run `fleet join`", and no
+        # join is needed now. A session file naming the session is True.
+        return {"member": True if found["known"] else None, "alive": found["alive"]}
 
     def _refresh(self, claude_session_id: str) -> None:
         try:
