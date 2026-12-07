@@ -144,3 +144,19 @@ def test_a_renderers_html_page_gets_the_icon_and_is_never_cached(tmp_path, call,
         html = r.read().decode()
     assert html.count('<link rel="apple-touch-icon" href="/_wc/icon.png">') == 1
     assert html.index("/_wc/icon.png") < html.index("</head>")
+
+
+def test_a_session_page_links_a_full_screen_manifest(call):
+    import json
+    s = call("POST", "/api/sessions",
+             {"kind": "annotate", "cwd": "/p", "title": "Pad"})[1]
+    status, html = call("GET", f"/s/{s['sid']}/")
+    assert status == 200
+    assert 'rel="manifest" href="manifest.webmanifest"' in html
+    status, body = call("GET", f"/s/{s['sid']}/manifest.webmanifest")
+    assert status == 200
+    m = body if isinstance(body, dict) else json.loads(body)
+    assert m["display"] == "fullscreen"
+    assert m["start_url"] == m["scope"] == f"/s/{s['sid']}/"
+    assert m["name"] == "Pad"
+    assert m["icons"][0]["src"] == "/_wc/icon.png"

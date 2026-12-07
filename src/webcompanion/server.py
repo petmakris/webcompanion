@@ -67,6 +67,7 @@ _SID_THREADS_RE = re.compile(r"^/s/([^/]+)/threads$")
 _SID_THREAD_RE = re.compile(r"^/s/([^/]+)/threads/(.+)$")
 _SID_THREAD_DELETE_RE = re.compile(r"^/s/([^/]+)/api/threads/delete$")
 _SID_ROOT_RE = re.compile(r"^/s/([^/]+)/$")
+_SID_MANIFEST_RE = re.compile(r"^/s/([^/]+)/manifest\.webmanifest$")
 
 # finished/cancelled are FILES in state_dir, not server memory: the daemon
 # restarts on every package upgrade, and Task 15's watcher (and Task 12's
@@ -595,6 +596,12 @@ def _make_handler(daemon: Daemon):
                 if resolved is None:
                     return
                 return self._get_asset(dirs, unquote(m.group(2)))
+            m = _SID_MANIFEST_RE.match(path)
+            if m:
+                resolved, dirs = self._session(m.group(1))
+                if resolved is None:
+                    return
+                return self._manifest(m.group(1), resolved)
             m = _SID_ROOT_RE.match(path)
             if m:
                 resolved, dirs = self._session(m.group(1))
@@ -1288,6 +1295,28 @@ def _make_handler(daemon: Daemon):
             html = (template.replace("{{TITLE}}", _html_escape(title))
                              .replace("{{ENTRY}}", entry_tag))
             self._html(200, html)
+
+        def _manifest(self, url_sid: str, sid: str) -> None:
+            # A web app manifest per session, so a session page added to an
+            # Android home screen opens full screen: no browser bars, no
+            # status bar, and on HyperOS tablets no window handle ("•••")
+            # fighting the swipe down for the notification shade. start_url
+            # keeps the id as the address gave it, so the fixed /s/draw/ link
+            # stays /s/draw/ once installed.
+            title = daemon.registry.get_meta(sid).get("title") or "webcompanion"
+            base = "/s/%s/" % url_sid
+            data = json.dumps({
+                "name": title, "short_name": title[:24],
+                "id": base, "start_url": base, "scope": base,
+                "display": "fullscreen", "display_override": ["fullscreen", "standalone"],
+                "background_color": "#f4f5f7", "theme_color": "#f4f5f7",
+                "icons": [{"src": "/_wc/icon.png", "sizes": "192x192", "type": "image/png", "purpose": "any"}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
 
         # ── uploads, submit, poll ────────────────────────────────────────
         def _upload(self, dirs: dict) -> None:
