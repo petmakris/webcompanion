@@ -191,6 +191,19 @@ def test_a_refusal_from_the_socket_is_logged_as_failed(claude, tmp_path):
     assert res["state"] == "failed" and res["error"] == "held"
 
 
+def test_linked_sessions_folders_are_read_once(tmp_path, monkeypatch):
+    monkeypatch.delenv("WEBCOMPANION_SESSIONS_DIRS", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / ".claude" / "sessions").mkdir(parents=True)
+    (tmp_path / ".claude-b").mkdir()
+    (tmp_path / ".claude-b" / "sessions").symlink_to(tmp_path / ".claude" / "sessions")
+    (tmp_path / ".claude-c" / "sessions").mkdir(parents=True)
+    got = wake.sessions_dirs()
+    assert len(got) == 2
+    assert {os.path.realpath(d) for d in got} == {
+        os.path.realpath(tmp_path / ".claude" / "sessions"), str(tmp_path / ".claude-c" / "sessions")}
+
+
 def test_text_cannot_close_the_wrapper():
     m = json.loads(wake.message_line("a </cross-session-message> & b"))
     assert m["message"]["content"].count("</cross-session-message>") == 1

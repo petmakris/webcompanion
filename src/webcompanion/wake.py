@@ -66,7 +66,13 @@ def sessions_dirs() -> list[Path]:
     given = os.environ.get("WEBCOMPANION_SESSIONS_DIRS")
     if given is not None:
         return [Path(d) for d in given.split(os.pathsep) if d]
-    return sorted(Path(d) for d in glob.glob(str(Path.home() / ".claude*" / "sessions")))
+    out, seen = [], set()
+    for d in sorted(glob.glob(str(Path.home() / ".claude*" / "sessions"))):
+        real = os.path.realpath(d)  # account dirs often link one shared folder
+        if real not in seen:
+            seen.add(real)
+            out.append(Path(d))
+    return out
 
 
 def pid_running(pid) -> bool:
