@@ -1,10 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.1.0
 
+- `webcompanion.api`: the function-style client Claude Code skills use
+  (`request`, `create_or_attach`, `put_items`, `wake_to`, `run_cli`, ...) with
+  the `DaemonError` hierarchy, so a skill no longer carries its own copy of the
+  client. Run a skill under `uv run --with 'webcompanion>=1.1'` or a PEP 723
+  `# /// script` header. Standard library only, like the rest of the package.
+- `webcompanion.devdomains.webcompanion_url`: the daemon's public address from
+  `@devdomains url webcompanion`.
 - Mounts: `POST /s/{sid}/api/mounts` registers a named directory inside the
   session's `cwd`, and `GET /s/{sid}/mounts/<name>/<relpath>` serves it from
   disk with `Cache-Control: no-store`. Additive; the contract stays 1.
+- This is the first release since 1.0.0, so it also carries the asset routes,
+  the wake-by-message route (`/s/{sid}/api/wake-to`) and the session web app
+  manifest that the tree gained meanwhile; `git log v1.0.0..v1.1.0` lists them.
 
 ## 1.0.0
 

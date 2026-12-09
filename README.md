@@ -131,6 +131,23 @@ A complete file, with every field at its default except the token:
 `webcompanion doctor` prints this file's path and mode, warns if the mode is
 not `0600`, and reports whether `sessions.json` beside it still parses.
 
+## Using it from a Claude Code skill
+
+A skill reaches the daemon through `webcompanion.api`, run under uv so the
+package is importable without a pip install of its own:
+
+```python
+# /// script
+# dependencies = ["webcompanion>=1.1"]
+# ///
+from webcompanion import api as wc
+
+row = wc.create_or_attach("annotate", "/path/to/repo")
+```
+
+Run it with `uv run --script skill.py`, or `uv run --with 'webcompanion>=1.1' python -m module`.
+Every failure is a `wc.DaemonError`; `wc.run_cli` prints one line and returns exit code 1.
+
 ## Commands
 
 | Command | What it does |

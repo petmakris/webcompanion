@@ -1,13 +1,5 @@
 # TODO
 
-## Publish a release newer than 1.0.0
-
-PyPI has only 1.0.0, which predates the asset routes annotate's page needs.
-claude-annotate's `requirements-test.txt` pins a git commit of this repo for
-that reason. Publish the current tree, check `pipx install webcompanion`,
-`webcompanion --version` and `webcompanion doctor`, then point that pin at the
-release.
-
 ## Known issues
 
 - `Registry.persist()` re-reads, unions and writes under the file lock. A row
