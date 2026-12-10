@@ -26,10 +26,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
         args = parser.parse_args(argv)
-    except SystemExit:
-        # argparse exits 2 on an invalid choice; keep that as our return code
-        # rather than letting it kill an embedding process.
-        return 2
+    except SystemExit as e:
+        # argparse exits 2 on an invalid choice and 0 after --help; keep that
+        # as our return code rather than letting it kill an embedding process.
+        return e.code if isinstance(e.code, int) else 2
     if args.version or not args.command:
         print(f"webcompanion {__version__} (contract {CONTRACT})")
         return 0

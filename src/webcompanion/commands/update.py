@@ -23,11 +23,11 @@ def run(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
 
     try:
-        body = json.loads(Path(args.body).read_text())
+        body = json.loads(Path(args.body).read_text(encoding="utf-8"))
     except OSError as e:
         print(f"webcompanion: could not read {args.body}: {e}", file=sys.stderr)
         return 1
-    except json.JSONDecodeError as e:
+    except ValueError as e:
         print(f"webcompanion: {args.body} is not valid JSON: {e}", file=sys.stderr)
         return 1
 

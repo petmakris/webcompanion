@@ -288,3 +288,85 @@ def test_run_cli_reports_a_daemon_error_in_one_line(capsys):
         raise wc.DaemonUnreachable("down")
     assert wc.run_cli("prog", boom) == (None, wc.EXIT_FAILURE)
     assert capsys.readouterr().err == "prog: down\n"
+
+
+# ---- the config as the daemon reads it, and failures that stay DaemonErrors --
+
+def _config(tmp_path, monkeypatch, **cfg):
+    p = tmp_path / "cfg.json"
+    p.write_text(json.dumps(cfg))
+    monkeypatch.setattr(wc, "_CONFIG_PATH", p)
+
+
+def test_a_config_without_a_usable_port_means_the_daemons_default(tmp_path, monkeypatch):
+    for cfg in ({}, {"port": "4000"}, {"port": 99999}):
+        _config(tmp_path, monkeypatch, **cfg)
+        assert wc.load_config()["port"] == 3080
+
+
+def test_a_config_that_is_no_object_is_invalid(tmp_path, monkeypatch):
+    for raw in ("[]", "", "{", "3"):
+        p = tmp_path / "cfg.json"
+        p.write_text(raw)
+        monkeypatch.setattr(wc, "_CONFIG_PATH", p)
+        with pytest.raises(wc.DaemonConfigInvalid):
+            wc.load_config()
+
+
+def test_a_call_goes_to_the_address_the_daemon_is_bound_to():
+    for bind, url in (("127.0.0.1", "http://127.0.0.1:9"), ("0.0.0.0", "http://127.0.0.1:9"),
+                      ("", "http://127.0.0.1:9"), ("192.0.2.5", "http://192.0.2.5:9"),
+                      ("::1", "http://[::1]:9")):
+        assert wc._base_url({"port": 9, "bind": bind}) == url
+    assert wc._base_url({"port": 9}) == "http://127.0.0.1:9"
+
+
+def test_the_shared_password_is_sent_when_the_config_names_no_token(daemon, tmp_path, monkeypatch):
+    home = tmp_path / "h"
+    (home / ".config").mkdir(parents=True)
+    (home / ".config" / "shared-token").write_text("κωδικός")
+    monkeypatch.setenv("HOME", str(home))
+    _config(tmp_path, monkeypatch, port=daemon, token="")
+    _FakeDaemon.script = [(200, [])]
+    wc.list_sessions("/x", "deck")
+    sent = {k.lower(): v for k, v in _FakeDaemon.seen[0][2].items()}
+    assert sent["x-webcompanion-token"].encode("latin-1").decode() == "κωδικός"
+
+
+def test_a_proxy_never_sees_a_call_to_the_daemon(daemon, monkeypatch):
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    # urlopen keeps its first opener, built before this test set the proxy.
+    monkeypatch.setattr("urllib.request._opener", None)
+    _FakeDaemon.script = [(200, [])]
+    assert wc.list_sessions("/x", "deck") == []
+
+
+def test_an_error_answer_cut_short_is_still_a_daemon_error(monkeypatch):
+    import socket
+    srv = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 500 Oops\r\nContent-Length: 500\r\n\r\ncut")
+        conn.close()
+    threading.Thread(target=serve, daemon=True).start()
+    with pytest.raises(wc.DaemonHTTPError):
+        wc.request("GET", "/x", cfg={"port": srv.getsockname()[1]})
+    srv.close()
+
+
+def test_a_session_id_with_odd_characters_is_quoted(daemon):
+    _FakeDaemon.script = [(404, {}), (404, {})]
+    for sid in ("my plan", "σχέδιο"):
+        with pytest.raises(wc.DaemonHTTPError):
+            wc.get_items(sid, kind="deck")
+    assert _FakeDaemon.seen[0][1] == "/s/my%20plan/items?kind=deck"
+
+
+def test_wake_to_a_session_that_is_gone_does_not_blame_the_daemon(daemon, monkeypatch):
+    monkeypatch.setattr(_FakeDaemon, "script", [(404, "no such session")])
+    with pytest.raises(wc.DaemonHTTPError):
+        wc.wake_to("gone", kind="deck", claude_session_id=CLAUDE_SID)

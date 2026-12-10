@@ -135,3 +135,123 @@ def test_push_eval_output_includes_the_state_dir(wired, tmp_path, capsys):
     assert "WC_STATE_DIR" in lines
     from pathlib import Path
     assert Path(lines["WC_STATE_DIR"].strip("'\"")).is_dir()
+
+
+# ── a daemon that answers garbage, or is not the daemon at all ──────────
+
+import socket
+import threading
+
+import pytest
+
+
+@pytest.fixture
+def raw_server():
+    """A server that answers every request with the given bytes and hangs up."""
+    servers = []
+
+    def start(answer: bytes):
+        srv = socket.create_server(("127.0.0.1", 0))
+        servers.append(srv)
+        got = []
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                got.append(conn.recv(65536))
+                conn.sendall(answer)
+                conn.close()
+        threading.Thread(target=serve, daemon=True).start()
+        return f"http://127.0.0.1:{srv.getsockname()[1]}", got
+    yield start
+    for srv in servers:
+        srv.close()
+
+
+def _answer(body: bytes, status="200 OK", length=None) -> bytes:
+    n = len(body) if length is None else length
+    return b"HTTP/1.1 %s\r\nContent-Length: %d\r\n\r\n" % (status.encode(), n) + body
+
+
+@pytest.mark.parametrize("answer", [
+    b"not http at all\r\n\r\n",
+    _answer(b"{\"a\":", length=500),
+    _answer(b"{ not json"),
+    _answer(b"{\xff\xfe"),
+    _answer(b"cut", status="500 Oops", length=500),
+])
+def test_a_garbage_answer_is_one_of_the_four_errors(raw_server, answer):
+    from webcompanion.client import Client
+    from webcompanion.commands._common import REPORTABLE
+    url, _ = raw_server(answer)
+    with pytest.raises(REPORTABLE):
+        Client(url).list_sessions("/x")
+
+
+@pytest.mark.parametrize("answer", [_answer(b"<html>hello</html>"), _answer(b"{}"), _answer(b"[]")])
+def test_another_server_on_the_port_is_not_the_daemon(raw_server, answer):
+    from webcompanion.client import Client, HttpError
+    url, _ = raw_server(answer)
+    with pytest.raises(HttpError, match="not the webcompanion daemon"):
+        Client(url).health()
+
+
+@pytest.mark.parametrize("sid", ["my plan", "σχέδιο", "a?b#c"])
+def test_a_sid_typed_wrong_is_a_404_and_not_a_traceback(wired, sid, capsys):
+    from webcompanion.commands import end
+    assert end.run(["--sid", sid]) == 1
+    assert "404" in capsys.readouterr().err
+
+
+def test_a_password_outside_latin1_still_reaches_the_daemon(wired):
+    from webcompanion.client import Client
+    assert Client(wired.url, "κωδικός").health()["contract"]
+
+
+def test_a_proxy_never_sees_a_call_to_the_daemon(wired, raw_server, monkeypatch):
+    from webcompanion.client import Client
+    url, seen = raw_server(_answer(b"{}"))
+    monkeypatch.setenv("http_proxy", url)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    # urlopen keeps its first opener, built before this test set the proxy.
+    monkeypatch.setattr("urllib.request._opener", None)
+    assert Client(wired.url, "secret").health()["contract"]
+    assert seen == []
+
+
+def test_forget_prints_the_answer_as_one_object(wired, tmp_path, capsys):
+    from webcompanion.client import Client
+    from webcompanion.commands import forget
+    sid = Client(wired.url).create("deck", str(tmp_path))["sid"]
+    assert forget.run(["--sid", sid, "--force"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "sid": sid, "kind": "deck"}
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_the_log_an_error_names_is_the_one_the_service_writes(monkeypatch, platform):
+    import sys
+
+    from webcompanion import client
+    from webcompanion.commands import install_service as svc
+    monkeypatch.setattr(sys, "platform", platform)
+    assert client._log_path() == str(svc.default_log_path())
+
+
+def test_help_is_not_an_error(capsys):
+    from webcompanion import cli
+    assert cli.main(["--help"]) == 0
+    assert cli.main(["no-such-command"]) == 2
+
+
+@pytest.mark.parametrize("command,flag", [("update", "--body"), ("push", "--items"), ("reply", "--text")])
+def test_an_input_file_that_is_not_utf8_is_reported(wired, tmp_path, capsys, command, flag):
+    from webcompanion import cli
+    bad = tmp_path / "in"
+    bad.write_bytes(b"{\"items\": \"\xff\xfe\"}")
+    rest = ["--kind", "deck", "--cwd", "/x"] if command == "push" else ["--sid", "s", "--anchor", "a"]
+    assert cli.main([command, flag, str(bad)] + rest) == 1
+    assert str(bad) in capsys.readouterr().err

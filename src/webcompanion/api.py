@@ -27,9 +27,14 @@ import urllib.request
 from pathlib import Path
 
 from webcompanion import CONTRACT
+from webcompanion import config as _config
 
 _CONFIG_PATH = Path(os.path.expanduser("~/.claude/webcompanion/config.json"))
 TIMEOUT_S = 15
+
+# No proxy, whatever `http_proxy` says: the daemon is on this machine, and the
+# write token in the headers is not for a proxy to see.
+_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 # What every CLI here exits with when the daemon (or its input) refused.
 EXIT_FAILURE = 1
@@ -44,7 +49,7 @@ class DaemonNotConfigured(DaemonError):
 
 
 class DaemonConfigInvalid(DaemonError):
-    """config.json exists but is not JSON, or names no usable port."""
+    """config.json exists but is not JSON, or is not a JSON object."""
 
 
 class DaemonUnreachable(DaemonError):
@@ -76,12 +81,29 @@ def load_config() -> dict:
             "  uv tool install webcompanion && webcompanion install-service")
     try:
         cfg = json.loads(_CONFIG_PATH.read_text())
-        int(cfg["port"])
-    except (OSError, ValueError, TypeError, KeyError) as e:
+        if not isinstance(cfg, dict):
+            raise ValueError("not a JSON object")
+    except (OSError, ValueError) as e:
         raise DaemonConfigInvalid(
-            "%s is unreadable or names no port (%s).\n"
-            "  webcompanion install-service   # rewrites it" % (_CONFIG_PATH, e)) from None
-    return cfg
+            "%s is unreadable (%s).\n"
+            "  fix or delete it, then: webcompanion install-service" % (_CONFIG_PATH, e)) from None
+    # Read as the daemon reads it, or the two talk past each other: its default for a
+    # port that is missing or no number, its bind address, the owner's shared password.
+    read = _config.load(_CONFIG_PATH)
+    return dict(cfg, port=read.port, bind=read.bind, token=read.token)
+
+
+def _base_url(cfg: dict) -> str:
+    host = cfg.get("bind") or ""
+    if host in ("", "0.0.0.0", "::"):
+        host = "127.0.0.1"
+    elif ":" in host:
+        host = "[%s]" % host
+    return "http://%s:%d" % (host, int(cfg["port"]))
+
+
+def _sid(sid: str) -> str:
+    return urllib.parse.quote(sid, safe="")
 
 
 def request(method: str, path: str, body: dict | list | None = None, *,
@@ -95,22 +117,26 @@ def request(method: str, path: str, body: dict | list | None = None, *,
     session id is wrong, and swallowing it makes a typo look like success.
     """
     cfg = load_config() if cfg is None else cfg
-    url = "http://127.0.0.1:%d%s" % (int(cfg["port"]), path)
+    url = _base_url(cfg) + path
     data = None
     headers = {"X-WebCompanion-Contract": str(CONTRACT)}
     if cfg.get("token"):
-        headers["X-WebCompanion-Token"] = cfg["token"]
+        # Bytes, or a password outside Latin-1 fails before it is sent.
+        headers["X-WebCompanion-Token"] = str(cfg["token"]).encode("utf-8")
     if body is not None:
         data = json.dumps(body).encode()
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _open(req, timeout=timeout) as r:
             raw = r.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
         if e.code == 404 and allow_missing:
             return None
-        detail = e.read().decode(errors="replace").strip()
+        try:
+            detail = e.read().decode(errors="replace").strip()
+        except (OSError, http.client.HTTPException):
+            detail = ""  # the status alone still says what happened
         if e.code == 426:
             raise ContractMismatch("contract mismatch: %s" % detail) from None
         raise DaemonHTTPError(method, path, e.code, detail) from None
@@ -181,8 +207,8 @@ def wake_to(sid: str, *, kind: str, claude_session_id: str | None = None) -> dic
         res = request("POST", f"/s/{urllib.parse.quote(sid, safe='')}/api/wake-to" + _kind_qs(kind),
                       {"claude_session_id": claude})
     except DaemonHTTPError as e:
-        if e.status != 404:
-            raise
+        if e.status != 404 or "no such session" in e.detail:
+            raise  # the daemon knows the route; it is the session id that is wrong
         return {"member": None, "alive": None,
                 "note": "the daemon is older than wake by message: run `webcompanion install-service`"}
     return dict((res or {}).get("listener") or {})
@@ -284,33 +310,33 @@ def put_items(sid: str, items: dict, *, kind: str, replace: bool = False,
     body: dict = {"items": items, "replace": replace}
     if keep is not None:
         body["keep"] = keep
-    return request("PATCH", f"/s/{sid}/items" + _kind_qs(kind), body)
+    return request("PATCH", f"/s/{_sid(sid)}/items" + _kind_qs(kind), body)
 
 
 def get_items(sid: str, *, kind: str) -> dict:
-    return request("GET", f"/s/{sid}/items" + _kind_qs(kind))
+    return request("GET", f"/s/{_sid(sid)}/items" + _kind_qs(kind))
 
 
 def get_item(sid: str, anchor: str, *, allow_missing: bool = False,
              timeout: float = TIMEOUT_S) -> dict | None:
     """One item's envelope (`{body, version, ...}`); None for a missing one
     when `allow_missing`."""
-    return request("GET", f"/s/{sid}/items/{urllib.parse.quote(anchor, safe='')}",
+    return request("GET", f"/s/{_sid(sid)}/items/{urllib.parse.quote(anchor, safe='')}",
                    allow_missing=allow_missing, timeout=timeout)
 
 
 def put_item(sid: str, anchor: str, body, *, timeout: float = TIMEOUT_S) -> dict:
-    return request("PUT", f"/s/{sid}/items/{urllib.parse.quote(anchor, safe='')}",
+    return request("PUT", f"/s/{_sid(sid)}/items/{urllib.parse.quote(anchor, safe='')}",
                    body, timeout=timeout)
 
 
 def register_assets(sid: str, static_root: str, entry: str, *, kind: str) -> None:
-    request("POST", f"/s/{sid}/api/assets" + _kind_qs(kind),
+    request("POST", f"/s/{_sid(sid)}/api/assets" + _kind_qs(kind),
             {"static_root": static_root, "entry": entry})
 
 
 def get_threads(sid: str, *, kind: str) -> dict:
-    return request("GET", f"/s/{sid}/threads" + _kind_qs(kind))
+    return request("GET", f"/s/{_sid(sid)}/threads" + _kind_qs(kind))
 
 
 def append_thread(sid: str, anchor: str, text: str, *, kind: str, role: str = "agent",
@@ -323,12 +349,12 @@ def append_thread(sid: str, anchor: str, text: str, *, kind: str, role: str = "a
         body["title"] = title
     if anchor_text is not None:
         body["anchor_text"] = anchor_text
-    return request("POST", f"/s/{sid}/threads/{urllib.parse.quote(anchor, safe='')}"
+    return request("POST", f"/s/{_sid(sid)}/threads/{urllib.parse.quote(anchor, safe='')}"
                    + _kind_qs(kind), body)
 
 
 def delete_thread(sid: str, anchor: str, *, kind: str) -> bool:
-    res = request("POST", f"/s/{sid}/api/threads/delete" + _kind_qs(kind), {"anchor": anchor})
+    res = request("POST", f"/s/{_sid(sid)}/api/threads/delete" + _kind_qs(kind), {"anchor": anchor})
     return bool(res.get("deleted"))
 
 
@@ -337,14 +363,14 @@ def submit_event(sid: str, anchor: str, text: str, *, kind: str,
     body: dict = {"anchor": anchor, "text": text}
     if images:
         body["images"] = images
-    res = request("POST", f"/s/{sid}/api/submit" + _kind_qs(kind), body)
+    res = request("POST", f"/s/{_sid(sid)}/api/submit" + _kind_qs(kind), body)
     return res["event_id"]
 
 
 def register_mount(sid: str, name: str, root: str, *, kind: str) -> dict:
     """Serve `root` (a directory inside the session's cwd) at the page-relative `mounts/<name>/`."""
-    return request("POST", f"/s/{sid}/api/mounts" + _kind_qs(kind), {"name": name, "root": root})
+    return request("POST", f"/s/{_sid(sid)}/api/mounts" + _kind_qs(kind), {"name": name, "root": root})
 
 
 def delete_item(sid: str, anchor: str, *, kind: str) -> None:
-    request("DELETE", f"/s/{sid}/items/{urllib.parse.quote(anchor, safe='')}" + _kind_qs(kind))
+    request("DELETE", f"/s/{_sid(sid)}/items/{urllib.parse.quote(anchor, safe='')}" + _kind_qs(kind))
