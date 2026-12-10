@@ -2,19 +2,8 @@
 
 ## Known issues
 
-- `Registry.persist()` re-reads, unions and writes under the file lock. A row
-  another process removed in the meantime is still in this process's memory,
-  so the union brings it back.
-- `commands/doctor.py` `_log_tail` reads the whole service log into memory to
-  return its last lines.
-- `uploads.py` answers 408 when the body times out without reading the rest
-  of it, so a keep-alive connection is left mid-body and its next request is
-  parsed from the leftover bytes.
-- `tests/test_registry.py::test_persist_serialises_concurrent_writers` uses
-  threads. The flock it is meant to prove serialises processes.
-- Two assertions barely constrain anything:
-  `tests/test_doctor.py::test_doctor_reports_a_healthy_daemon` and
-  `tests/test_static_assets.py::test_the_runtime_does_not_claim_the_token_is_reminted`.
+- One assertion barely constrains anything:
+  `tests/test_doctor.py::test_doctor_reports_a_healthy_daemon`.
 
 ## Migration
 

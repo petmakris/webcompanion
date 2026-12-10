@@ -1,5 +1,65 @@
 # Changelog
 
+## Unreleased
+
+Changes a client may notice:
+
+- A request under a host name that is not this computer's is refused with 403, unless it carries the write token: a website that pointed
+  its own name at 127.0.0.1 could act as the owner. `localhost`, IP addresses, the computer's own name and its `@devdomains` name pass;
+  `allowed_hosts` in `config.json` adds others.
+- A comment sent to a session that has ended is refused with 409 and a reason; it used to answer 202 and nobody read it.
+- `retention_days` and `idle_expiry_hours` of zero or less mean off; zero used to delete or finish every session.
+- An item deleted and put again gets a version it never had, not 1 again, so a page that polls shows the new text.
+- A body that is not valid JSON is always 400. A body that is too large, chunked or never arrives is 413, 411 or 408, and an error inside the
+  daemon is 500 with a reason; these dropped the connection, or stored an empty item.
+- Documents that drew something broken are now refused by name: a depth document whose root has no scene, a node that opens an alias of an alias,
+  an svg with a hidden handler or a `javascript:` link, a bar chart whose unit leaves no room for the bars.
+
+Fixed in the daemon:
+
+- Security: the body of a refused cross-site POST was run as a second request, with the owner's rights.
+- An unread body, or the body of an earlier finish on the same connection, no longer corrupts the next request.
+- Connections close after `session-ended`, and a silent connection after 300 s; a client that leaves no longer fills the log.
+- A write that lands while a stream opens, and an ack just before the end, reach the page.
+- Two pages ending a session at once wake Claude once; two mounts registered at once are both kept; `supersede` leaves ended sessions alone.
+- A session forgotten, or removed by another process, does not come back; one that lost its meta keeps its kind; one that lost an empty folder stays in the list.
+- A registry, config, version chain, thread, item or marker file that is damaged or not UTF-8 no longer stops the daemon or hides the rest.
+- A version chain that cannot be read is an error, no longer every item back at version 1.
+- A queued question or an ack counts as activity, so its session is not finished minutes later.
+- Retention deletes only a session's own folder, and the stray sweep never deletes one that still holds items or comments.
+- `bind: "::1"` works, for the daemon and for every command.
+- `POST /api/open` reads `key`: a relative file is taken from that session's folder.
+- A reply to a damaged thread never replaces it, and a thread started again after a delete never repeats a version.
+- An upload cut off half way is not saved as a picture; a full disk is said so.
+- Pages and scripts are checked again after an upgrade, and text files say they are UTF-8.
+- A speech request no longer hangs on a child of `claude` that keeps the pipe open.
+- A page opened by a slug that several kinds share loads; a title cut inside an emoji has a page.
+
+Fixed in the commands:
+
+- A machine with `http_proxy` set no longer sends daemon calls, and the write token, to the proxy.
+- Another server on the port, a garbage answer, a mistyped sid or a file that is not UTF-8 gives a message, not a traceback.
+- The skills' API reads the daemon's port, address and shared password as the daemon does.
+- `install-service`: a home folder with a space works, a failed build leaves the working copy, the zipapp passes the exit code, `--help` only helps.
+- `uninstall`, `status` and `doctor` report what is there: a file that stayed, a daemon of another contract, an unreadable config, a missing zipapp.
+- `migrate` survives a bad session id or file, and treats a slow daemon as running.
+- `watch` survives a session forgotten under it, and prints DROPPED at once.
+
+Fixed in the pages:
+
+- The page goes back to its live stream after the daemon restarts, and reports what changed while it was down.
+- A half-written, unsent or uploading comment is never lost, and a failed one says so; this holds on the canvas too, also with two tabs.
+- The canvas, the session list, the drawing pad and stepped diagrams work with the keyboard and a screen reader, and survive a malformed link.
+- A canvas reply from a machine whose clock is behind is not lost.
+
+Fixed in the drawing code:
+
+- Greek and other letters are measured, not guessed; labels, titles, notes and bands stay on the canvas.
+- A malformed flowchart, map, sequence, spotlight, canvas or depth document is refused by name instead of crashing.
+- A large flowchart draws in seconds; a damaged layout cache entry is drawn again.
+- Pictures on a board never share a thumbnail, keep their proportions, and may have `#` or `?` in the file name.
+- Spotlights with Greek titles get their own ids; checking a spec twice no longer moves its boxes twice.
+
 ## 1.4.0
 
 - `webcompanion-journey`: the journey canvas tool, moved here from glasshouse's `journey.py`, with its verbs, arguments and exit codes

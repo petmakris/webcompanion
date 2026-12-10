@@ -225,7 +225,7 @@ once URL-decoded. **write** means the ownership check applies.
 | GET | `/_wc/favicon.svg` | | The tab icon every session's page links to. |
 | GET | `/_wc/icon.png` | | The same icon as a 192 px PNG, linked as the page's touch icon: Chrome on Android makes a home-screen link's icon only from a PNG. |
 | POST | `/api/sessions` | write | Create a session. Body: `{kind, cwd, title?, slug?, supersede?}`. `kind` and `cwd` are required (`400` otherwise). `supersede: true` marks every other live session of the same `kind` and `cwd` as finished. Returns `201 {sid, slug, kind, url, token}` — `token` is the daemon's write token, handed to whoever just created the session. |
-| POST | `/api/open` | write | Open a file in the user's editor. Body: `{file, line?}`. `file` is resolved and then must fall inside some existing session's `cwd` (`403` otherwise) — the daemon's only subprocess capability, and this containment check is its entire defence. `404` if not a file; `500` if the editor could not be launched. |
+| POST | `/api/open` | write | Open a file in the user's editor. Body: `{file, line?, key?}`. A relative `file` is taken from the workspace of the session `key` names (its id or slug; `404` when there is none). `file` is resolved and then must fall inside some existing session's `cwd` (`403` otherwise) — the daemon's only subprocess capability, and this containment check is its entire defence. `404` if not a file; `500` if the editor could not be launched. |
 | GET | `/api/speech/status` | write | Whether speech is set up, for a page deciding whether to offer read-aloud and dictation. Returns `{configured, claude, region?, reason?}`. `configured` means `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` are both set in `~/.claude/webcompanion/speech.env`; `claude` means the `claude` binary was found. Owner only, although it reads, because it tells a caller which Azure region the owner pays for. Never contains the key. |
 | POST | `/api/speech/token` | write | A ten-minute Azure Speech token for the browser SDK. Returns `{token, region, expires_in: 540}`; the 540 makes a client refresh a minute early. `503` when speech is not configured, `502` when Azure refused or did not answer (the body names the HTTP status, never the key). |
 | POST | `/api/speech/script` | write | A spoken explanation of a selection, written by `claude -p --model opus` on the owner's subscription. Body: `{selection, context?, glossary?, page_title?}`, where `glossary` is annotate's `[{term, definition?, role?}]`. Returns `{pieces: [{say, src}], cached}`; `src` is an exact substring of `selection`, or `""` when the model paraphrased. Cached by content for 30 days under `speech-cache/`. `400` for a missing selection or a non-list glossary, `413` over 4,000 characters, `503` when `claude` is not found, `502` when it failed (the body carries its message), `504` after 45 s. |
@@ -293,7 +293,13 @@ inside the event stream.
   daemon does not know; that body says `allowed_hosts`.
 - **`409 Conflict`** — an ambiguous slug: it names a live session in more
   than one `kind`. The body lists the kinds; retry with `?kind=<kind>`.
-- **`408 Request Timeout`** — only from `/s/{sid}/api/upload`: the declared
+- **`411 Length Required`**, **`413 Payload Too Large`** — from any route that
+  reads a body: it came without a usable `Content-Length` (a chunked body is
+  not supported), or it is too large.
+- **`500`** — any route: something failed inside the daemon. The body names the
+  error, and the service log holds the rest.
+- **`507`** — only from `/s/{sid}/api/upload`: the image could not be saved.
+- **`408 Request Timeout`** — from any route that reads a body: the declared
   `Content-Length` did not arrive within 30 seconds. The daemon will not
   hold a thread for a client that stops sending.
 - **`404`** — either "no such session" (an unresolvable `{sid}`/slug), "no
@@ -304,8 +310,8 @@ inside the event stream.
   daemon, not just the one request, since every other route will answer
   the same way until one side is upgraded.
 - **`400`** — malformed input on an otherwise-reachable, otherwise-allowed
-  request (missing required field, invalid `kind`, oversized item, and so
-  on). The body names the specific problem.
+  request (missing required field, invalid `kind`, oversized item, a body that
+  is not valid JSON, an upload cut off half way, and so on). The body names the specific problem.
 
 Below the HTTP layer, a client cannot reach the daemon at all — connection
 refused, DNS failure, timeout. That is not a status code this document can
