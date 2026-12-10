@@ -41,7 +41,8 @@ if (DATA.comments && session) {
     function readJson(k, fallback) { try { var v = JSON.parse(load(k) || 'null'); return v === null ? fallback : v; } catch (e) { return fallback; } }
     // Every thread as the daemon last sent it, and the ops not sent yet ({anchor, op}).
     var threads = {};
-    var queue = readJson(QUEUE_KEY, []);
+    var queue = [], sentUids = {};
+    takeQueue();
     var online = null, flushing = false, lastError = '', lastSent = '', loaded = false;
     var store = { version: 1, comments: [] }, mine = [];
     function uid(p) { return p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
@@ -93,7 +94,8 @@ if (DATA.comments && session) {
       drawPins();
       if (panel.classList.contains('open')) drawList();
       if (thread && !byId(thread)) closePop();
-      else if (thread && !editing) drawThread();
+      // not while it is spoken into: the box would lose the field the words go to, and the ■ that stops it
+      else if (thread && !editing && !recording && !starting()) drawThread();
     }
     function byId(id) { for (var i = 0; i < mine.length; i++) if (mine[i].id === id) return mine[i]; return null; }
     // Waiting for Claude and not sent since Petros last wrote on it.
@@ -108,7 +110,16 @@ if (DATA.comments && session) {
       statusEl.classList.toggle('on', !!text);
       statusEl.title = online === false ? 'Comments made now are kept in this browser and sent when the daemon answers again.' : '';
     }
-    function saveQueue() { save(QUEUE_KEY, JSON.stringify(queue)); }
+    // Two tabs on one canvas share the stored queue: each takes in what the other keeps there, so neither writes over the
+    // other's unsent comments (the daemon stores an op sent twice once, by its uid).
+    function takeQueue() {
+      var kept = readJson(QUEUE_KEY, []), have = {};
+      queue.forEach(function (q) { have[q.op.uid] = true; });
+      (Array.isArray(kept) ? kept : []).forEach(function (q) {
+        if (q && q.op && q.op.uid && !have[q.op.uid] && !sentUids[q.op.uid]) queue.push(q);
+      });
+    }
+    function saveQueue() { takeQueue(); save(QUEUE_KEY, JSON.stringify(queue)); }
     // What a message says to anyone reading the thread without the canvas.
     function summary(op) {
       var c = byId(op.id || (op.comment && op.comment.id)), n = c ? '#' + c.number : 'a comment';
@@ -142,12 +153,13 @@ if (DATA.comments && session) {
           lastError = '';
           return session.call('GET', 'threads/' + session.enc(q.anchor)).then(function (t) { threads[q.anchor] = t; });
         }, function (e) {
-          if (!e.status || e.status >= 500) throw e;
+          if (!e.status || e.status >= 500 || e.status === 408 || e.status === 429) throw e;
           // Refused (4xx): it could never succeed, so it is dropped and said.
           lastError = 'Not saved: ' + e.message;
         })
         .then(function () {
-          queue.shift();
+          sentUids[q.op.uid] = true;
+          queue = queue.filter(function (x) { return x !== q; });
           saveQueue();
           flushing = false;
           rebuild();
@@ -189,6 +201,7 @@ if (DATA.comments && session) {
     var pinEls = {}, draft = null, thread = null, editing = false, filterStatus = 'open', filterScope = 'all';
     function pinShown(c) { return filterStatus === 'all' || c.status === filterStatus || c.id === thread; }
     function drawPins() {
+      var at = document.activeElement, focused = at && pinsEl.contains(at) ? at.getAttribute('data-id') : null;
       pinsEl.innerHTML = '';
       pinEls = {};
       mine.forEach(function (c) {
@@ -210,6 +223,7 @@ if (DATA.comments && session) {
         pinsEl.appendChild(d);
         draft.el = d;
       }
+      if (focused && pinEls[focused]) pinEls[focused].el.focus();
       positionPins();
     }
     // The pin's tip (its bottom-left corner) sits on the point.
@@ -241,17 +255,25 @@ if (DATA.comments && session) {
     }
     modeBtn.addEventListener('click', function () { setMode(!mode); if (!mode) closePop(); });
 
+    // A new comment's words and scope, kept while its pin moves or another comment is looked at; Cancel and Esc drop them.
+    var unposted = null;
+    function keepWords() {
+      var t = document.getElementById('c-text');
+      if (draft && t) unposted = t.value.trim() ? { text: t.value, scope: draft.scope } : null;
+    }
+
     function placeDraft(e, shot) {
       var o = shotBox[shot.getAttribute('data-board') + '|' + shot.getAttribute('data-shot')];
       if (!o || !o.shown) return;
       var r = shot.getBoundingClientRect();
       var p = pointInBox(e.clientX, e.clientY, r.left, r.top, r.width, o.h * view.z);
       if (!p) return;
+      keepWords();
       closePop();
       draft = {
         id: uid('c'), board: shot.hasAttribute('data-board-num') ? parseInt(shot.getAttribute('data-board'), 10) : shot.getAttribute('data-board'), shot: shot.getAttribute('data-shot'),
         boardTitle: shot.getAttribute('data-title'), chapter: shot.getAttribute('data-chapter'), fx: p.fx, fy: p.fy,
-        scope: 'app'
+        scope: unposted ? unposted.scope : 'app'
       };
       drawPins();
       openDraft();
@@ -283,13 +305,15 @@ if (DATA.comments && session) {
       thread = null;
       pop.innerHTML = '<div class="c-where">' + escHtml(whereText(draft)) + '</div>' +
         '<textarea id="c-text" placeholder="Add a comment" aria-label="Comment"></textarea>' +
-        '<div class="c-row">' + scopeSeg('app') + '<span class="grow"></span>' + micButton() + '</div>' +
+        '<div class="c-row">' + scopeSeg(draft.scope) + '<span class="grow"></span>' + micButton() + '</div>' +
         '<div class="c-row"><span class="c-note" id="c-note"></span><span class="grow"></span>' +
         '<button type="button" data-c="cancel">Cancel</button><button type="button" class="primary" data-c="post">Post</button></div>';
       pop.classList.add('open');
       pop.setAttribute('data-kind', 'draft');
       placePop();
       var t = document.getElementById('c-text');
+      if (unposted) t.value = unposted.text;
+      unposted = null;
       setTimeout(function () { t.focus(); }, 0);
     }
     function post() {
@@ -307,7 +331,9 @@ if (DATA.comments && session) {
     function openThread(id) {
       var c = byId(id);
       if (!c) return;
-      if (draft) { draft = null; }
+      stopRecording(true);
+      keepWords();
+      draft = null;
       thread = id;
       editing = false;
       drawPins();
@@ -316,10 +342,33 @@ if (DATA.comments && session) {
       pop.setAttribute('data-kind', 'thread');
       placePop();
     }
+    // Each comment's reply not posted yet: looking at another comment, or closing the box, keeps it.
+    var replies = {};
+    function keepReply() {
+      var el = document.getElementById('c-reply');
+      if (el) replies[pop.getAttribute('data-thread')] = el.value;
+    }
+    // The box is drawn again whenever a comment changes: the keyboard stays in the field, or on the button, it was on.
+    function focusIn() {
+      var at = document.activeElement;
+      if (!at || !pop.contains(at)) return null;
+      var msg = at.closest('[data-reply]');
+      return { id: at.id, act: at.getAttribute('data-c'), reply: msg && msg.getAttribute('data-reply'), from: at.selectionStart, to: at.selectionEnd };
+    }
+    function refocus(f) {
+      var els = [].slice.call(pop.querySelectorAll('button, textarea')).filter(function (el) {
+        var msg = el.closest('[data-reply]');
+        return f.id ? el.id === f.id : f.act && el.getAttribute('data-c') === f.act && (msg && msg.getAttribute('data-reply')) === f.reply;
+      });
+      if (!els[0]) return;
+      els[0].focus();
+      if (f.id && els[0].setSelectionRange) els[0].setSelectionRange(f.from, f.to);
+    }
     function drawThread(editTarget) {
       var c = byId(thread);
       if (!c) return;
-      var keep = document.getElementById('c-reply'), kept = keep ? keep.value : '';
+      keepReply();
+      var kept = replies[thread] || '', focus = focusIn();
       var head = '<div class="c-head"><span class="c-num' + (c.status === 'resolved' ? ' resolved' : '') + '">' + c.number + '</span>' +
         '<span class="c-title">' + escHtml(whereText(c)) + '</span>' +
         '<button type="button" data-c="resolve" title="' + (c.status === 'open' ? 'Mark resolved' : 'Open again') + '">' + (c.status === 'open' ? '✓ Resolve' : 'Reopen') + '</button>' +
@@ -329,7 +378,7 @@ if (DATA.comments && session) {
         (c.chapter ? '<span>' + escHtml(c.chapter) + '</span>' : '') + (c._unsent ? '<span>unsent</span>' : '') + claudeState(c) + '</div>';
       var body;
       if (editTarget === 'comment') {
-        body = '<div class="c-msg">' + meta + '<textarea id="c-edit">' + escHtml(c.text) + '</textarea>' +
+        body = '<div class="c-msg">' + meta + '<textarea id="c-edit" aria-label="Edit">' + escHtml(c.text) + '</textarea>' +
           '<div class="c-row">' + scopeSeg(c.scope) + '<span class="grow"></span>' + micButton() + '</div>' +
           '<div class="c-row"><span class="c-note" id="c-note"></span><span class="grow"></span><button type="button" data-c="edit-cancel">Cancel</button>' +
           '<button type="button" class="primary" data-c="edit-save">Save</button></div></div>';
@@ -339,7 +388,7 @@ if (DATA.comments && session) {
       }
       c.replies.forEach(function (r) {
         if (editTarget === r.id) {
-          body += '<div class="c-msg" data-reply="' + escHtml(r.id) + '"><textarea id="c-edit">' + escHtml(r.text) + '</textarea>' +
+          body += '<div class="c-msg" data-reply="' + escHtml(r.id) + '"><textarea id="c-edit" aria-label="Edit">' + escHtml(r.text) + '</textarea>' +
             '<div class="c-row"><span class="c-note" id="c-note"></span><span class="grow"></span>' + micButton() +
             '<button type="button" data-c="edit-cancel">Cancel</button><button type="button" class="primary" data-c="reply-save">Save</button></div></div>';
         } else {
@@ -353,16 +402,19 @@ if (DATA.comments && session) {
         '<div class="c-row"><span class="c-note" id="c-note"></span><span class="grow"></span>' + micButton() +
         '<button type="button" class="primary" data-c="reply">Reply</button></div>';
       pop.innerHTML = head + body + reply;
+      pop.setAttribute('data-thread', c.id);
       editing = !!editTarget;
       editScope = c.scope;
       var r2 = document.getElementById('c-reply');
       if (r2 && kept) r2.value = kept;
       var ed = document.getElementById('c-edit');
       if (ed) setTimeout(function () { ed.focus(); }, 0);
+      else if (focus) refocus(focus);
     }
     var editScope = 'app';
     function closePop() {
       stopRecording(true);
+      keepReply();
       pop.classList.remove('open');
       pop.innerHTML = '';
       var had = draft || thread;
@@ -477,6 +529,8 @@ if (DATA.comments && session) {
       note('Starting the microphone…');
       btn.disabled = true;
       Promise.all([loadSdk(), token()]).then(function (x) {
+        // The box was closed, or drawn again, before the microphone was ready: nothing to write in, so nothing records.
+        if (!document.body.contains(btn)) return;
         var SDK = x[0], t = x[1];
         var cfg = SDK.SpeechConfig.fromAuthorizationToken(t.token, t.region);
         cfg.setProperty(SDK.PropertyId.SpeechServiceConnection_LanguageIdMode, 'Continuous');
@@ -510,6 +564,8 @@ if (DATA.comments && session) {
         note(e.status === 503 ? 'Speech is not set up on main (webcompanion speech.env). Type instead.' : 'Speech is off: ' + e.message, true);
       });
     }
+    // Pressed, and the microphone not running yet.
+    function starting() { var m = pop.querySelector('.c-mic'); return !!m && m.disabled; }
     function stopRecording(discard) {
       var r = recording;
       if (!r) return;

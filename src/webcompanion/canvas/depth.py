@@ -62,6 +62,7 @@ HTTPS = re.compile(r"^https://\S+$")
 HREF = re.compile(r"^(https://\S+|#[A-Za-z0-9][A-Za-z0-9_.-]*)$")
 COLOUR = re.compile(r"^#[0-9a-fA-F]{3,8}$")
 ON_ATTR = re.compile(r"""\son[a-z]+\s*=""", re.I)
+JS_LINK = re.compile(r"""href\s*=\s*["']?\s*javascript:""", re.I)
 # What each kind of block may carry (a field not here is an error: the page would ignore it).
 BLOCK_FIELDS = {
     "text": {"kind", "text", "src"},
@@ -85,6 +86,11 @@ def _line_text(ln: Any) -> str:
     if not isinstance(toks, list):
         return ""
     return "".join(t[0] for t in toks if isinstance(t, list) and t and isinstance(t[0], str))
+
+
+def _hidden_handler(s: str) -> bool:
+    """An on*= attribute with no space before it, as a browser also reads one: `<svg/onload=`, `<g a=""onclick=`."""
+    return any(re.search(r"""[/"']on[a-z]+\s*=""", re.sub(r'"[^"]*"|\'[^\']*\'', '""', tag), re.I) for tag in re.findall(r"<[^<]*", s))
 
 
 def _code_errors(b: dict, at: str) -> list[str]:
@@ -173,7 +179,7 @@ def _block_errors(b: Any, at: str, ids: set[str]) -> list[str]:
                     if isinstance(c, dict):
                         if not _str(c.get("t")) or set(c) - {"t", "to"}:
                             errs.append(f"{at}.rows[{j}][{k}]: a string or {{t, to?}}.")
-                        elif "to" in c and c["to"] not in ids:
+                        elif "to" in c and not (isinstance(c["to"], str) and c["to"] in ids):
                             errs.append(f"{at}.rows[{j}][{k}].to: {c['to']!r} names no node.")
                     elif not isinstance(c, str):
                         errs.append(f"{at}.rows[{j}][{k}]: a string or {{t, to?}}.")
@@ -193,8 +199,8 @@ def _block_errors(b: Any, at: str, ids: set[str]) -> list[str]:
         s = b.get("svg")
         if not (isinstance(s, str) and s.lstrip().startswith("<svg")):
             errs.append(f"{at}.svg: must start with <svg.")
-        elif "<script" in s.lower() or ON_ATTR.search(s):
-            errs.append(f"{at}.svg: no <script> and no on*= attribute.")
+        elif "<script" in s.lower() or ON_ATTR.search(s) or _hidden_handler(s) or JS_LINK.search(s):
+            errs.append(f"{at}.svg: no <script>, no on*= attribute and no javascript: link.")
         elif len(s.encode()) > 60_000:
             errs.append(f"{at}.svg: at most 60 KB.")
         if not _str(b.get("alt")):
@@ -210,7 +216,8 @@ def _proved(body: list) -> bool:
         k = b.get("kind")
         if k in ("code", "quote"):
             return True
-        if k == "chips" and any(isinstance(c, dict) and isinstance(c.get("href"), str) and c["href"].startswith("https://") for c in b.get("items") or []):
+        if k == "chips" and any(isinstance(c, dict) and isinstance(c.get("href"), str) and c["href"].startswith("https://")
+                              for c in (b["items"] if isinstance(b.get("items"), list) else [])):
             return True
         if k in ("figure", "table", "status", "bullets", "text", "svg") and _str(b.get("src")):
             return True
@@ -333,7 +340,7 @@ def check_depth(m: dict) -> list[str]:
         for j in range(len(kids or []) - 1, -1, -1):
             stack.append((kids[j], f"{at}.children[{j}]", depth + 1))
     start = d.get("start")
-    if start is not None and start not in ids:
+    if start is not None and not (isinstance(start, str) and start in ids):
         errs.append(f"depth.start: {start!r} names no node.")
     return errs
 

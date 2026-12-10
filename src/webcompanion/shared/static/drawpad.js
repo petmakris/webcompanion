@@ -482,8 +482,9 @@
 
     function clearAll() {
       if (!strokes.length) return;
-      record({ type: "replace", before: strokes.slice(), after: [] });
-      strokes.length = 0;
+      const before = strokes.slice();
+      strokes.length = 0;   // first: record() hands the strokes as they are now to whoever saves them
+      record({ type: "replace", before, after: [] });
       paintBase();
     }
 

@@ -30,20 +30,26 @@
   const TOKEN_HEADER = "X-WebCompanion-Token";
   const TOKEN_KEY = "webcompanion.token." + window.location.host;
 
-  const token = (() => {
+  let token = "";
+  // Again on hashchange: an owner URL pasted into an open tab reloads nothing.
+  function takeToken() {
     const m = /(?:^|[#&])k=([^&]+)/.exec(window.location.hash || "");
     if (m) {
-      const t = decodeURIComponent(m[1]);
+      let t = m[1];
+      try { t = decodeURIComponent(t); } catch (_) {}   // a stray % is kept as it is
       try { sessionStorage.setItem(TOKEN_KEY, t); } catch (_) {}
       // Strip it from the address bar so a screenshot or a shoulder-surfer
       // does not carry write access away. Same document, no reload.
       try {
         history.replaceState(null, "", window.location.pathname + window.location.search);
       } catch (_) {}
-      return t;
+      token = t;
+      return true;
     }
-    try { return sessionStorage.getItem(TOKEN_KEY) || ""; } catch (_) { return ""; }
-  })();
+    try { token = sessionStorage.getItem(TOKEN_KEY) || token; } catch (_) {}
+    return false;
+  }
+  takeToken();
 
   function headers(extra) {
     const h = Object.assign({ [CONTRACT_HEADER]: String(CONTRACT) }, extra || {});
@@ -103,19 +109,12 @@
   // plugin's saved credential mid-session. What can go stale is a token
   // this tab kept from a machine whose config was replaced.
   //
-  // "Could not ask" is not "was refused", and telling them apart is the
-  // whole reason this retries. Every open page holds one immortal SSE
-  // stream and a browser allows six connections per origin, so the seventh
-  // request on that origin queues behind streams that never end -- measured
-  // against a live daemon: with six EventSources open this probe stalls
-  // indefinitely, and answers in 2ms the moment one closes. A restarting
-  // daemon or a waking laptop drops it a different way. None of that says
-  // anything about what this client is allowed to do.
-  //
-  // Answering any of it with "read-only" renders the document with every
-  // control silently removed. The page looks fine, nothing on it works, and
-  // there is no way back but a reload at a luckier moment -- so only an
-  // answer from the daemon counts as a verdict, and the rest is asked again.
+  // "Could not ask" is not "was refused", which is why this retries. Every
+  // open page holds one immortal SSE stream and a browser allows six
+  // connections per origin, so the seventh request stalls behind them; a
+  // restarting daemon or a waking laptop drops it another way. Answering any
+  // of that with "read-only" silently removes every control until a reload,
+  // so only an answer from the daemon counts as a verdict.
   const PROBE_TIMEOUT_MS = 4000;
   const PROBE_RETRY_MS = [1000, 2000, 5000, 10000];
 
@@ -142,7 +141,9 @@
 
   async function resolveWritable() {
     for (let attempt = 0; !ended; attempt++) {
+      const asked = token;
       const verdict = await probeWritable();
+      if (asked !== token) continue;   // the answer is about a token no longer held
       if (verdict !== null) {
         writable = verdict;
         document.body.classList.toggle("read-only", !writable);
@@ -171,7 +172,8 @@
   // NOT skip non-initial ones, and a late-connecting client still needs the
   // initial batch to learn about anchors it has not fetched yet.
   let onDelta = () => {};
-  let lastVersions = {};
+  // The last version seen of each anchor, whichever transport reported it.
+  const known = { item: {}, thread: {} };
   let es = null;
   let esErrorCount = 0;
   let pollTimer = null;
@@ -186,39 +188,55 @@
   // change that arrives while switching transports is a real change.
   let firstSnapshotSeen = false;
   const pollIntervalMs = 1000;
+  const POLL_TIMEOUT_MS = 10000;
+  // The daemon sends a heartbeat every 30s, so three missed ones mean the
+  // stream is dead whatever the browser believes.
+  const STREAM_SILENT_MS = 90000;
+  let lastFrameAt = 0;
+  let frames = 0;
   // Acks this page has already reported, from either transport, so a switch
   // between them never reports one twice. The first poll seeds it silently:
   // an ack that predates the page is history, not news.
   const seenAcks = new Set();
 
   function frame(ev) {
+    lastFrameAt = Date.now();
+    frames += 1;
     try { return JSON.parse(ev.data); } catch (_) { return {}; }
   }
 
+  // A snapshot frame on a RE-connect is not always old news: it is the only
+  // word the stream gives of a change made while it was down.
+  let reconnected = false;
+  function streamDelta(kind, d) {
+    const news = !d.initial || (reconnected && known[kind][d.anchor] !== d.version);
+    known[kind][d.anchor] = d.version;
+    onDelta({ kind, anchor: d.anchor, version: d.version, initial: !news });
+  }
+
   function startStream() {
-    if (ended || usingPoll || es) return;
+    if (ended || es) return;
     es = new EventSource(BASE + "stream");
-    es.addEventListener("connected", () => {
+    lastFrameAt = Date.now();
+    es.addEventListener("connected", (ev) => {
+      frame(ev);
       esErrorCount = 0;
       stopPolling();
+      reconnected = firstSnapshotSeen;
       firstSnapshotSeen = true;
+      // What the snapshot cannot say: what was deleted or acked meanwhile.
+      if (reconnected) pollOnce();
     });
-    es.addEventListener("heartbeat", () => { esErrorCount = 0; });
-    es.addEventListener("item-changed", (ev) => {
-      const d = frame(ev);
-      lastVersions[d.anchor] = d.version;
-      onDelta({ kind: "item", anchor: d.anchor, version: d.version, initial: !!d.initial });
-    });
+    es.addEventListener("heartbeat", (ev) => { frame(ev); esErrorCount = 0; });
+    es.addEventListener("item-changed", (ev) => streamDelta("item", frame(ev)));
     es.addEventListener("document-changed", (ev) => {
       const d = frame(ev);
       onDelta({ kind: "document", anchor: null, version: d.version, initial: false });
     });
-    es.addEventListener("thread-changed", (ev) => {
-      const d = frame(ev);
-      onDelta({ kind: "thread", anchor: d.anchor, version: d.version, initial: !!d.initial });
-    });
+    es.addEventListener("thread-changed", (ev) => streamDelta("thread", frame(ev)));
     es.addEventListener("thread-deleted", (ev) => {
       const d = frame(ev);
+      delete known.thread[d.anchor];
       onDelta({ kind: "thread-deleted", anchor: d.anchor, version: 0, initial: false });
     });
     // The only frame that reports something OTHER than content moving: an
@@ -241,22 +259,27 @@
     es.onerror = () => {
       if (ended) return;
       esErrorCount += 1;
-      if (esErrorCount >= 2) {
-        closeStream();
-        startPolling();
-        scheduleReconnect();
-      }
+      // readyState 2 (CLOSED, as after a proxy's 502): the browser gave up.
+      if (esErrorCount >= 2 || es.readyState === 2) dropStream();
     };
   }
+
+  function dropStream() {
+    closeStream();
+    startPolling();
+    scheduleReconnect();
+  }
+
+  setInterval(() => {
+    if (es && !ended && Date.now() - lastFrameAt > STREAM_SILENT_MS) dropStream();
+  }, 15000);
 
   function closeStream() {
     if (es) { try { es.close(); } catch (_) {} es = null; }
   }
 
-  // The connection an EventSource holds does not survive a laptop sleeping,
-  // and unlike a lost network blip the browser does not always notice on
-  // its own. A page that stops updating and never says so is worse than one
-  // that falls back to polling and keeps retrying the stream underneath.
+  // A stream does not survive a laptop sleeping, and the browser does not
+  // always notice. So: poll, and keep retrying the stream underneath.
   function scheduleReconnect() {
     if (reconnectTimer || ended) return;
     reconnectTimer = setTimeout(() => {
@@ -266,9 +289,20 @@
     }, 5000);
   }
 
+  // One at a time: a late answer must not undo a newer one.
+  let polling = false;
   async function pollOnce() {
+    if (polling || ended) return;
+    polling = true;
+    const ctl = typeof AbortController === "function" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), POLL_TIMEOUT_MS) : null;
     try {
-      const data = await api.fetchJSON("poll");
+      let data, at;
+      do {   // a frame that came meanwhile may be newer than the answer
+        at = frames;
+        data = await api.fetchJSON("poll", ctl ? { signal: ctl.signal } : {});
+      } while (at !== frames && !ended);
+      if (ended) return;
       // BOTH terminal states, not just finished. The SSE path ends on
       // session-ended, which the daemon emits for either one; this is the
       // path a client falls back to when SSE is broken, and it used to
@@ -288,19 +322,18 @@
       // EventSource just dropped is reporting real changes, not a snapshot.
       const isInitial = !firstSnapshotSeen;
       firstSnapshotSeen = true;
-      const items = data.items || {};
-      const threads = data.threads || {};
-      for (const anchor of Object.keys(items)) {
-        if (lastVersions[anchor] !== items[anchor]) {
-          lastVersions[anchor] = items[anchor];
-          onDelta({ kind: "item", anchor, version: items[anchor], initial: isInitial });
+      for (const kind of ["item", "thread"]) {
+        const now = data[kind + "s"] || {}, was = known[kind];
+        for (const anchor of Object.keys(was)) {
+          if (anchor in now || was[anchor] === 0) continue;
+          // the same report the stream makes: an item at version 0, or thread-deleted
+          if (kind === "item") was[anchor] = 0; else delete was[anchor];
+          onDelta({ kind: kind === "item" ? kind : "thread-deleted", anchor, version: 0, initial: false });
         }
-      }
-      for (const anchor of Object.keys(threads)) {
-        const key = "thread:" + anchor;
-        if (lastVersions[key] !== threads[anchor]) {
-          lastVersions[key] = threads[anchor];
-          onDelta({ kind: "thread", anchor, version: threads[anchor], initial: isInitial });
+        for (const anchor of Object.keys(now)) {
+          if (was[anchor] === now[anchor]) continue;
+          was[anchor] = now[anchor];
+          onDelta({ kind, anchor, version: now[anchor], initial: isInitial });
         }
       }
       for (const eventId of data.acked || []) {
@@ -313,6 +346,9 @@
       }
     } catch (e) {
       console.warn("poll failed", e);
+    } finally {
+      polling = false;
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -333,6 +369,8 @@
   // when one is clicked. It never decides what the region CONTAINS -- on a
   // delta it hands the anchor back and the client re-fetches and redraws.
   let composerEl = null;
+  // What was typed for an anchor and not sent: closing the box keeps it.
+  const drafts = {};
 
   function closeComposer() {
     if (composerEl) { composerEl.remove(); composerEl = null; }
@@ -348,17 +386,27 @@
     const textarea = document.createElement("textarea");
     textarea.className = "wc-composer-text";
     textarea.placeholder = "Comment on this...";
+    textarea.setAttribute("aria-label", "Comment on this");
+    const draft = drafts[anchor] || (drafts[anchor] = { text: "", images: [] });
+    textarea.value = draft.text;
+    textarea.addEventListener("input", () => { draft.text = textarea.value; });
     panel.appendChild(textarea);
 
-    const images = [];
+    const problem = document.createElement("p");
+    problem.className = "wc-composer-problem";
+    problem.setAttribute("role", "alert");
+    const images = draft.images;
+    const uploads = [];
     textarea.addEventListener("paste", (ev) => {
       const clip = ev.clipboardData ? Array.from(ev.clipboardData.items) : [];
       for (const it of clip) {
         if (it.type && it.type.indexOf("image/") === 0) {
           ev.preventDefault();
           const blob = it.getAsFile();
-          api.pasteImage(blob).then((ref) => images.push(ref))
-            .catch((e) => console.warn("paste image failed", e));
+          uploads.push(api.pasteImage(blob).then((ref) => images.push(ref)).catch((e) => {
+            console.warn("paste image failed", e);
+            problem.textContent = "The image was not added. Paste it again.";
+          }));
         }
       }
     });
@@ -373,11 +421,15 @@
       const text = textarea.value.trim();
       if (!text) return;
       submitBtn.disabled = true;
+      problem.textContent = "";
       try {
+        await Promise.all(uploads);
         await api.submit({ anchor, text, images });
-        closeComposer();
+        if (drafts[anchor] === draft) delete drafts[anchor];
+        if (composerEl === panel) closeComposer();
       } catch (e) {
         console.warn("submit failed", e);
+        problem.textContent = "The comment was not sent. Try again.";
         submitBtn.disabled = false;
       }
     });
@@ -385,11 +437,12 @@
     const cancelBtn = document.createElement("button");
     cancelBtn.type = "button";
     cancelBtn.textContent = "Cancel";
-    cancelBtn.addEventListener("click", closeComposer);
+    cancelBtn.addEventListener("click", () => { delete drafts[anchor]; closeComposer(); });
 
     actions.appendChild(submitBtn);
     actions.appendChild(cancelBtn);
     panel.appendChild(actions);
+    panel.appendChild(problem);
 
     (anchorEl.parentNode || document.body).insertBefore(panel, anchorEl.nextSibling);
     composerEl = panel;
@@ -414,6 +467,7 @@
     init({ onDelta: handler, root } = {}) {
       onDelta = handler || (() => {});
       bindSelection(root);
+      window.addEventListener("hashchange", () => { if (takeToken()) resolveWritable(); });
       // Deliberately not awaited, and it no longer settles in one attempt:
       // it keeps asking until the daemon answers. Live updates must not
       // wait behind that -- reading is what a shared link is for -- and the

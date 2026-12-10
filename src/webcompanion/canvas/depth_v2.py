@@ -43,9 +43,36 @@ def _s(v: Any, limit: int | None = None) -> bool:
 
 def _walk(node: dict, at: str = "depth.root", depth: int = 0, parent: dict | None = None):
     yield node, at, depth, parent
-    for j, c in enumerate(node.get("children") or []):
+    kids = node.get("children")
+    for j, c in enumerate(kids if isinstance(kids, list) else []):
         if isinstance(c, dict):
             yield from _walk(c, f"{at}.children[{j}]", depth + 1, node)
+
+
+def _num(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _slot(c: dict) -> dict:
+    return c["slot"] if isinstance(c.get("slot"), dict) else {}
+
+
+def _order(c: dict) -> float:
+    v = _slot(c).get("order", 99)
+    return v if _num(v) else 99
+
+
+def _kind(node: dict | None) -> str | None:
+    """The kind of a node's scene, or None when it has no scene or one of no known kind."""
+    sc = (node or {}).get("scene")
+    return sc["kind"] if isinstance(sc, dict) and sc.get("kind") in SL.KINDS else None
+
+
+def _drawable(c: dict) -> bool:
+    """Whether the layout can place a part: what it reads is of the type it reads. check_v2 says what is not."""
+    return (_s(c.get("name")) and all(isinstance(c.get(k) or "", str) for k in ("line", "pill", "badge", "icon"))
+            and (c.get("state") is None or c["state"] in STATES) and (c.get("shape") is None or c["shape"] in SL.SHAPES)
+            and ("slot" not in c or isinstance(c["slot"], dict)) and all(k not in c or _num(c[k]) for k in ("count", "n")))
 
 
 def _words(node: dict) -> int:
@@ -100,7 +127,7 @@ def check_v2(m: dict, plate_errors=None) -> list[str]:
     used_states: set[str] = set()
     fields = 0
     byid = {n.get("id"): n for n, *_ in all_nodes if isinstance(n.get("id"), str)}
-    if d.get("start") is not None and d["start"] not in idset:
+    if d.get("start") is not None and not (isinstance(d["start"], str) and d["start"] in idset):
         errs.append(f"depth.start: {d['start']!r} names no node.")
     for node, at, depth, parent in all_nodes:
         nid = node.get("id")
@@ -149,14 +176,14 @@ def check_v2(m: dict, plate_errors=None) -> list[str]:
             errs.append(f"{at}.shape: one of {', '.join(SL.SHAPES)}.")
         # the icon
         icon = node.get("icon")
-        if icon is not None and icon not in icons:
+        if icon is not None and not (isinstance(icon, str) and icon in icons):
             errs.append(f"{at}.icon: {icon!r} is not a key of depth.icons.")
         kids = node.get("children")
         sc = node.get("scene")
         plate = node.get("plate")
         opens = node.get("opens")
         container = sc is not None or kids is not None
-        parent_kind = (parent or {}).get("scene", {}).get("kind") if parent else None
+        parent_kind = _kind(parent)
         eff_shape = shape or (SL.DEFAULT_SHAPE.get(parent_kind) if parent_kind else None)
         if parent is not None and icon is None and eff_shape not in ("step", "bead") and "n" not in node:      # a part with a number shows the number where its picture would be
             errs.append(f"{at}.icon: required (a key of depth.icons) except on a step or a bead.")
@@ -166,14 +193,25 @@ def check_v2(m: dict, plate_errors=None) -> list[str]:
         if container:
             if sc is None or kids is None:
                 errs.append(f"{at}: a container has both scene and children.")
+            if sc is not None and not isinstance(sc, dict):
+                errs.append(f"{at}.scene: an object {{kind, links, ...}}.")
+            if kids is not None and not isinstance(kids, list):
+                errs.append(f"{at}.children: a list of nodes.")
+            for j, c in enumerate(kids if isinstance(kids, list) else []):
+                if not isinstance(c, dict):
+                    errs.append(f"{at}.children[{j}]: a node object.")
             if plate is not None or opens is not None:
                 errs.append(f"{at}: a container has no plate and no opens.")
         else:
+            if parent is None:
+                errs.append(f"{at}: the root has a scene and children; it is what the page opens on.")
             n = sum(1 for x in (plate, opens) if x is not None)
             if n != 1:
                 errs.append(f"{at}: a leaf has exactly one of plate or opens.")
             if opens is not None and (not isinstance(opens, str) or opens not in idset):
                 errs.append(f"{at}.opens: {opens!r} names no node.")
+            elif opens is not None and byid[opens].get("opens") is not None:
+                errs.append(f"{at}.opens: {opens!r} {'is this node itself' if opens == nid else 'opens another node'}; name the node to land on.")
         if plate is not None:
             errs += _plate_errors(plate, f"{at}.plate", idset, plate_errors)
         if "slot" in node and not isinstance(node["slot"], dict):
@@ -232,7 +270,7 @@ def _plate_errors(plate: Any, at: str, ids: set[str], block_errors) -> list[str]
             if len(b["text"].split()) > 60:
                 errs.append(f"{a}.text: at most 60 words.")
         if kind == "bullets":
-            prose += sum(len(str(i).split()) for i in b.get("items") or [])
+            prose += sum(len(str(i).split()) for i in b["items"]) if isinstance(b.get("items"), list) else 0
     if prose > 60:
         errs.append(f"{at}: {prose} words of prose; at most 60.")
     if not proved:
@@ -259,6 +297,11 @@ def _scene_errors(node: dict, at: str, byid: dict, depth: int, parent_kind: str 
         errs.append(f"{at}.children: {len(kids)} parts; 2 to {MAX_CHILDREN}.")
     kids = [c for c in kids if isinstance(c, dict)]
     kid_ids = [c.get("id") for c in kids]
+    if not all(isinstance(i, str) for i in kid_ids):
+        return errs   # a part with no id: that is said of the part, and nothing here can be about it
+    lg = sc.get("legend")
+    if lg is not None and not (isinstance(lg, dict) and _s(lg.get("read", "x"), LIMITS["legend"])):
+        errs.append(f"{at}.scene.legend: {{read}}, a text of at most {LIMITS['legend']} characters.")
     rail = sc.get("rail")
     rail_ids: list[str] = []
     if rail is not None:
@@ -296,6 +339,9 @@ def _scene_errors(node: dict, at: str, byid: dict, depth: int, parent_kind: str 
                 errs.append(f"{at}.children[{c.get('id')}].slot.{k}: a {kind} scene does not read {k}.")
         if "weight" in sl and not (isinstance(sl["weight"], int) and 1 <= sl["weight"] <= 5):
             errs.append(f"{at}.children[{c.get('id')}].slot.weight: 1 to 5.")
+        for k in ("order", "row"):
+            if k in sl and k in allowed | {"order"} and not _num(sl[k]):
+                errs.append(f"{at}.children[{c.get('id')}].slot.{k}: a number.")
     # declared lists
     def titled(key: str, lo: int, hi: int) -> list[str]:
         v = sc.get(key)
@@ -311,7 +357,7 @@ def _scene_errors(node: dict, at: str, byid: dict, depth: int, parent_kind: str 
     bands = titled("bands", 2, 5)
     groups = titled("groups", 1, 7)
     for key, lst in (("cols", cols),):
-        for x in sc.get(key) or []:
+        for x in sc[key] if isinstance(sc.get(key), list) else []:
             if isinstance(x, dict) and x.get("span", 1) not in (1, 2):
                 errs.append(f"{at}.scene.cols: span is 1 or 2.")
             if isinstance(x, dict) and x.get("count", "parts") not in ("sum", "parts", "none"):
@@ -365,20 +411,21 @@ def _scene_errors(node: dict, at: str, byid: dict, depth: int, parent_kind: str 
                 for end in ("from", "to"):
                     if end in via:
                         head = byid.get(l[end])
-                        if not (head and via[end] in byid and _contains(head, via[end])):
+                        if not (head and isinstance(via[end], str) and via[end] in byid and _contains(head, via[end])):
                             errs.append(f"{a}.via.{end}: {via[end]!r} is not inside {l[end]!r}.")
         touched |= {l["from"], l["to"]}
         good.append(l)
     # kind minimums
     parts = [c for c in kids if c.get("id") not in rail_ids]
     if kind == "flow":
-        sub = sum(int(c.get("span", 1)) for c in sc.get("cols") or []) if sc.get("cols") else None
+        heads = sc["cols"] if cols else []      # only when the columns are well formed
+        sub = sum(2 if c.get("span", 1) == 2 else 1 for c in heads) if heads else None
         if sub is not None and sub < (2 if rail else 3):
             errs.append(f"{at}.scene: a flow has at least 3 columns (2 with a rail).")
         if sub is not None and sub > 5:
             errs.append(f"{at}.scene.cols: at most 5 sub-columns.")
-        order = {c["id"]: i for i, c in enumerate(sc.get("cols") or [])}
-        colof = {c["id"]: (c.get("slot") or {}).get("col") for c in kids if isinstance(c.get("slot"), dict)}
+        order = {c["id"]: i for i, c in enumerate(heads)}
+        colof = {c["id"]: _slot(c)["col"] for c in kids if isinstance(_slot(c).get("col"), str)}
         for l in good:
             if l.get("kind", "ribbon") == "ribbon" and colof.get(l["from"]) in order and colof.get(l["to"]) in order and order[colof[l["to"]]] < order[colof[l["from"]]]:
                 errs.append(f"{at}.scene.links: a ribbon {l['from']} to {l['to']} runs right to left; reverse it or make it a call.")
@@ -409,9 +456,9 @@ def _scene_errors(node: dict, at: str, byid: dict, depth: int, parent_kind: str 
         if not bands:
             errs.append(f"{at}.scene.bands: a stack needs 2 to 5 bands.")
         for b in bands:
-            if not any((c.get("slot") or {}).get("band") == b for c in kids if isinstance(c.get("slot"), dict)):
+            if not any(_slot(c).get("band") == b for c in kids):
                 errs.append(f"{at}.scene.bands: band {b!r} holds no part.")
-        bandof = {c["id"]: (c.get("slot") or {}).get("band") for c in kids if isinstance(c.get("slot"), dict)}
+        bandof = {c["id"]: _slot(c).get("band") for c in kids}
         linked = {(bands.index(bandof[l["from"]]), bands.index(bandof[l["to"]])) for l in good if bandof.get(l["from"]) in bands and bandof.get(l["to"]) in bands}
         for i in range(len(bands) - 1):
             if (i, i + 1) not in linked and (i + 1, i) not in linked:
@@ -420,16 +467,16 @@ def _scene_errors(node: dict, at: str, byid: dict, depth: int, parent_kind: str 
         if not 3 <= len(parts) <= 8:
             errs.append(f"{at}.children: a loop has 3 to 8 parts.")
         elif good:
-            order = sorted(parts, key=lambda c: ((c.get("slot") or {}).get("order", 99)))
+            order = sorted(parts, key=_order)
             if not any(l["from"] == order[-1]["id"] and l["to"] == order[0]["id"] for l in good):
                 errs.append(f"{at}.scene.links: a loop needs a link from the last part ({order[-1]['id']}) back to the first ({order[0]['id']}).")
     elif kind == "lanes":
         if not lanes or not steps:
             errs.append(f"{at}.scene: lanes need 2 to 5 lanes and 3 to 7 steps.")
         for lane in lanes:
-            if not any((c.get("slot") or {}).get("lane") == lane for c in kids if isinstance(c.get("slot"), dict)):
+            if not any(_slot(c).get("lane") == lane for c in kids):
                 errs.append(f"{at}.scene.lanes: lane {lane!r} holds no part.")
-        laneof = {c["id"]: (c.get("slot") or {}).get("lane") for c in kids if isinstance(c.get("slot"), dict)}
+        laneof = {c["id"]: _slot(c).get("lane") for c in kids}
         if good and not any(laneof.get(l["from"]) != laneof.get(l["to"]) for l in good):
             errs.append(f"{at}.scene.links: at least one link crosses lanes.")
     elif kind == "timeline":
@@ -460,11 +507,11 @@ def _scene_errors(node: dict, at: str, byid: dict, depth: int, parent_kind: str 
             cid = c.get("id")
             if cid in touched or cid in rail_ids:
                 continue
-            if kind == "flow" and any(l.get("kind") == "rail" and l.get("from") == (c.get("slot") or {}).get("col") for l in links if isinstance(l, dict)):
+            if kind == "flow" and any(l.get("kind") == "rail" and l.get("from") == _slot(c).get("col") for l in links if isinstance(l, dict)):
                 continue
             errs.append(f"{at}.children: {cid} is not touched by a link and is not in the rail.")
     # layout, capacity and text fit
-    if not errs:
+    if not errs and all(_drawable(c) for c in kids):
         res = SL.layout(node)
         errs += [f"{at}: {p}" for p in res["problems"]]
         cap = FIELD_WORDS if kind == "field" else SCENE_WORDS      # a field is a catalogue: its tiles' names are what one zooms in for

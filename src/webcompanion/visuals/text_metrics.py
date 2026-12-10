@@ -19,8 +19,10 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import unicodedata
 
 from . import font_metrics as fm
+from . import greek_metrics as gm
 
 
 class Style:
@@ -38,6 +40,9 @@ class Style:
 
 def _styles(SANS_400, SANS_600, SANS_700, MONO, MONO_FALLBACK) -> dict[str, Style]:
     # Keep in sync with the .annotate-flow rules in visuals.css.
+    # The font tables hold Latin only; Greek letters have a table of their own (the mono is as wide in both).
+    SANS_400, SANS_600, SANS_700 = ({**greek, **latin} for greek, latin in (
+        (gm.GREEK_400, SANS_400), (gm.GREEK_600, SANS_600), (gm.GREEK_700, SANS_700)))
     return {
         "flow-label":       Style(SANS_600, SANS_600["x"], 13.5, 18),
         "flow-label-error": Style(SANS_700, SANS_700["x"], 13.0, 18),
@@ -78,12 +83,28 @@ def face(name: str):
         _face.reset(token)
 
 
+def _other_em(ch: str, st: Style) -> float:
+    """The width of a character no table holds. A mark that sits on the letter before it takes no room, an accented
+    letter is as wide as its plain one, a Chinese or Japanese character fills its square and an emoji more; a letter of
+    another alphabet (Cyrillic) is as wide as a typical Latin one of its case."""
+    kind = unicodedata.category(ch)
+    if kind in ("Mn", "Me", "Cf"):
+        return 0.0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 1.3 if kind == "So" else 1.0
+    base = unicodedata.normalize("NFD", ch)[0]
+    if base != ch and base in st.table:
+        return st.table[base]
+    return st.table[{"Lu": "O", "Ll": "n"}[kind]] if kind in ("Lu", "Ll") else st.fallback
+
+
 def text_px(text: str, style: str) -> float:
     """Width of ``text`` in px when rendered in ``style``."""
     st = FACES[_face.get()][style]
     total = 0.0
     for ch in text:
-        total += st.table.get(ch, st.fallback)
+        w = st.table.get(ch)
+        total += w if w is not None else _other_em(ch, st)
     return total * st.size
 
 

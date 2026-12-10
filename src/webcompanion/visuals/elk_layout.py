@@ -92,8 +92,8 @@ def _cache_get(key: str) -> Any:
         try:
             text = path.read_text(encoding="utf-8")
             os.utime(path)  # pruning drops the least recently used
-        except OSError:
-            return None
+        except (OSError, UnicodeDecodeError):
+            return None  # a damaged entry is a miss too
     try:
         out = json.loads(text)
     except ValueError:
