@@ -16,8 +16,8 @@ jobs:
         with:
           python-version: "3.13"
       - run: python3 -m pip install build twine
-      - name: no runtime dependencies
-        run: python3 -c "import tomllib,sys; d=tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']; sys.exit(0 if d==[] else 1)"
+      - name: only pillow as a runtime dependency
+        run: python3 -c "import tomllib,sys; d=tomllib.load(open('pyproject.toml','rb'))['project']['dependencies']; sys.exit(0 if d==['pillow>=10'] else 1)"
       - run: python3 -m pip install -e .
       - run: python3 -m pip install pytest
       - run: python3 -m pytest -q

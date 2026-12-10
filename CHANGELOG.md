@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- `webcompanion-canvas`: the canvas engine's command line, moved here from glasshouse's `tools/canvas.py`.
+  Subcommands `check MANIFEST [--layout]`, `build MANIFEST --out DIR`, `outline`, `template` and `nodes-check`
+  (the real-browser check of a canvas of nodes; it needs `playwright`), with the arguments and exit codes the script had.
+  Run it as `uv run --with webcompanion webcompanion-canvas ...`. Pillow is now the package's one dependency; the daemon still imports only the standard library.
+- `shared/static/backdrop.min.css` names only the package and version it is (`@petmakris/backdrop` 0.3.0, not yet on npm), no checkout path.
+
 ## 1.2.1
 
 - `webcompanion.__version__` now says the release it is in (1.2.0 shipped saying 1.1.0), and a test holds it to `pyproject.toml`.

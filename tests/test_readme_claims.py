@@ -210,6 +210,16 @@ def test_the_package_declares_where_it_lives():
         data = tomllib.load(f)
     urls = data["project"].get("urls", {})
     assert {"Homepage", "Repository", "Issues"} <= set(urls)
-    assert data["project"]["dependencies"] == [], (
-        "project.dependencies must stay empty -- the service runs as a "
-        "zipapp on the system python, with nothing to install")
+    assert data["project"]["dependencies"] == ["pillow>=10"], (
+        "project.dependencies is Pillow alone, for the canvas build and the spotlight crop; "
+        "the daemon runs as a zipapp on the system python, with nothing to install")
+
+
+def test_only_the_canvas_and_spotlight_code_imports_pillow():
+    """The daemon itself stays standard library only."""
+    src = Path(__file__).resolve().parents[1] / "src" / "webcompanion"
+    allowed = {src / "spotlight.py", src / "canvas" / "canvas.py"}
+    for py in src.rglob("*.py"):
+        if py not in allowed:
+            text = py.read_text()
+            assert "import PIL" not in text and "from PIL" not in text, py

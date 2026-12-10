@@ -36,8 +36,8 @@ A board's `number` is shown beside its title. Without ids it must be unique on t
 name instead, unique on the canvas: #board-<id> links and comments go by it, so a canvas whose
 groups each number their boards from 1 can give every board an id and repeat numbers.
 
-A canvas with a `session` lives in a webcompanion session (contract in ~/projects/webcompanion/
-docs/contract.md): `build` finds the live session of that kind and slug, or reopens or creates it
+A canvas with a `session` lives in a webcompanion session (contract in docs/contract.md of the
+webcompanion repository): `build` finds the live session of that kind and slug, or reopens or creates it
 (in `cwd`), registers the built folder as its page (`wc-boot.js`, which opens `assets/index.html`),
 and puts its sid and link in the page. The page then keeps its comments in the session's threads
 (one thread per board, each message one op of canvas-store.js); its link is the session's page,
@@ -528,7 +528,7 @@ def _image():
     try:
         from PIL import Image  # noqa: WPS433
     except ImportError as e:  # pragma: no cover - the message is the point
-        raise SystemExit("canvas build needs Pillow: run it as `uv run --with pillow tools/canvas.py build …`.") from e
+        raise SystemExit("canvas build needs Pillow: install webcompanion with its dependencies (`uv run --with webcompanion webcompanion-canvas build …`).") from e
     return Image
 
 

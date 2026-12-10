@@ -15,8 +15,8 @@ frame vocabulary, written for anyone implementing a client against it.
 - **macOS or Linux only.** The daemon's thread-store locking
   (`threads.py`) uses `fcntl`, which does not exist on Windows. There is
   no Windows build and none is planned.
-- **Zero runtime dependencies.** Everything the daemon needs ships in the
-  standard library. This is not a minimalism preference — it is what lets
+- **The daemon needs only the standard library.** Everything the daemon needs ships in the
+  standard library; the one dependency, Pillow, is for `webcompanion-canvas build` and the spotlight crop. This is not a minimalism preference — it is what lets
   the installed service run as a single-file zipapp instead of a
   virtualenv (see "Why a zipapp, not a virtualenv" below).
 
@@ -46,7 +46,7 @@ and `launchd`'s `KeepAlive` respawns the job forever at its throttle
 interval — the service shows as present in `launchctl list`, every client
 sees connection refused, and nothing in that failure says why.
 
-Since the package has no runtime dependencies, a virtualenv buys nothing
+Since the daemon has no dependencies of its own, a virtualenv buys nothing
 here — there is nothing to isolate. So `install-service` instead builds a
 `webcompanion.pyz` zipapp and points the service definition at
 `/usr/bin/env python3 <path>/webcompanion.pyz serve`. `python3` is
@@ -283,8 +283,8 @@ pip install -e .
 python3 -m pytest -q
 ```
 
-`project.dependencies` is `[]` and stays that way — CI asserts it
-directly. The `dev` extra (`pytest`, `playwright`) is dev-only and never
+`project.dependencies` is `["pillow>=10"]` and nothing else — CI asserts it
+directly, and a test holds `PIL` to the canvas and spotlight code, so the daemon stays stdlib-only. The `dev` extra (`pytest`, `playwright`) is dev-only and never
 imported by anything under `src/`.
 
 ## Further reading
