@@ -194,6 +194,13 @@ def watch_loop(kind: str, sid: str, state_dir, events_dir, consumed_dir, *,
     try:
         return _watch(kind, sid, state_dir, events_dir, consumed_dir, out,
                       max_emits, ack_iterations, poll_seconds, sleep, beat_now)
+    except FileNotFoundError:
+        # The workspace went away between two checks of it (`forget` while an
+        # event waits for its ack): the same end as finding it gone.
+        if state_dir.is_dir():
+            raise
+        print(f"WEBCOMPANION_CANCELLED skill={kind} sid={sid}", file=out)
+        return 0
     except (WatchStopped, KeyboardInterrupt):
         mark_stopped(state_dir, last_beat[0])
         return 0
@@ -223,10 +230,15 @@ def _watch(kind, sid, state_dir, events_dir, consumed_dir, out, max_emits,
             _archive(evt, consumed_dir, event_id)
             continue
 
+        try:
+            payload = evt.read_text()
+        except FileNotFoundError:
+            continue  # another watcher on this session archived it first
+
         print(f"WEBCOMPANION_EVENT skill={kind} sid={sid} event_id={event_id}",
               file=out)
         print("---payload---", file=out)
-        print(evt.read_text(), file=out)
+        print(payload, file=out)
         print("---end---", file=out)
         if hasattr(out, "flush"):
             out.flush()
@@ -264,7 +276,7 @@ def _watch(kind, sid, state_dir, events_dir, consumed_dir, out, max_emits,
             # their question was dropped, instead of a spinner that
             # silently vanishes.
             print(f"WEBCOMPANION_DROPPED skill={kind} sid={sid} event_id={event_id}",
-                  file=out)
+                  file=out, flush=True)
         else:
             atomic_write(attempts_path, str(n))
 
