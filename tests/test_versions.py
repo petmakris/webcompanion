@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+
+import pytest
 
 from webcompanion.versions import body_hash, derive_versions
 
@@ -35,15 +38,29 @@ def test_only_the_edited_anchor_bumps(tmp_path):
     assert out == {"b-1": 1, "b-2": 2}
 
 
-def test_a_removed_anchor_is_pruned_so_a_reused_id_starts_fresh(tmp_path):
-    # Anchors can be reminted. If a deleted anchor's chain lingered, a new
-    # item reusing that id would inherit a stale version — and if its content
-    # happened to hash-match the old tail it would be reported unchanged.
+def test_a_removed_anchor_put_again_gets_a_version_nobody_has_seen(tmp_path):
+    # Back at version 1, a page that had seen version 1 took the new text for
+    # the old one. The same text put again is a change too: it was gone.
     p = tmp_path / "v.json"
     derive_versions(p, {"b-1": {"t": "old"}})
     derive_versions(p, {"b-1": {"t": "old2"}})
-    derive_versions(p, {})
-    assert derive_versions(p, {"b-1": {"t": "brand new"}}) == {"b-1": 1}
+    assert derive_versions(p, {}) == {}
+    assert derive_versions(p, {}) == {}
+    assert derive_versions(p, {"b-1": {"t": "old2"}}) == {"b-1": 4}
+
+
+def test_a_chain_that_cannot_be_read_is_an_error_not_an_empty_one(tmp_path):
+    """Read as empty it was written back, and every item fell to version 1."""
+    p = tmp_path / "v.json"
+    derive_versions(p, {"b-1": {"t": "old"}})
+    derive_versions(p, {"b-1": {"t": "new"}})
+    p.chmod(0)
+    if os.access(p, os.R_OK):
+        pytest.skip("this user reads every file")
+    with pytest.raises(PermissionError):
+        derive_versions(p, {"b-1": {"t": "new"}})
+    p.chmod(0o600)
+    assert derive_versions(p, {"b-1": {"t": "new"}}) == {"b-1": 2}
 
 
 def test_a_corrupt_chain_file_is_treated_as_absent(tmp_path):

@@ -25,6 +25,10 @@ from typing import Any
 from webcompanion.atomic import write_text_atomic
 
 
+#: Stands in a chain for "the item was deleted here". No body hashes to it.
+_GONE = ""
+
+
 def _canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
 
@@ -37,8 +41,10 @@ def body_hash(body: dict) -> str:
 
 def _load_chain(path: Path) -> dict[str, list[str]]:
     try:
-        raw = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
+        raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        # Any other OSError (a full file table, a permission) is let through:
+        # an empty chain would be written back, and set every item to version 1.
         return {}
     if not isinstance(raw, dict):
         return {}
@@ -67,7 +73,9 @@ def chain_lock(chain_path: Path):
 
 def derive_versions(chain_path: Path, bodies: dict[str, dict]) -> dict[str, int]:
     """Return {anchor: version} for `bodies`, growing the chain where content
-    changed and pruning anchors no longer present.
+    changed. An anchor no longer present keeps its chain, with an empty hash
+    at its end: put again, it gets a version nobody has seen, and a page that
+    looks only at versions shows the new body.
 
     Concurrent calls converge: both read the same tail, both append the same
     hash, and last-writer-wins leaves identical state.
@@ -82,9 +90,10 @@ def derive_versions_locked(chain_path: Path, bodies: dict[str, dict]) -> dict[st
     chain = _load_chain(chain_path)
     changed = False
 
-    for stale in [k for k in chain if k not in bodies]:
-        del chain[stale]
-        changed = True
+    for anchor, history in chain.items():
+        if anchor not in bodies and history and history[-1] != _GONE:
+            history.append(_GONE)
+            changed = True
 
     for anchor, body in bodies.items():
         if not isinstance(anchor, str):

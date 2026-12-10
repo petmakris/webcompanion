@@ -26,14 +26,15 @@ def test_rewriting_one_item_bumps_only_its_version(tmp_path):
     assert (snap["b-1"]["version"], snap["b-2"]["version"]) == (1, 2)
 
 
-def test_delete_removes_the_item_and_prunes_its_chain(tmp_path):
+def test_delete_removes_the_item_and_never_repeats_its_version(tmp_path):
     items.put(tmp_path, "b-1", {"t": "a"})
     items.snapshot(tmp_path)
     assert items.delete(tmp_path, "b-1") is True
     assert items.load_one(tmp_path, "b-1") is None
     assert items.snapshot(tmp_path) == {}
     items.put(tmp_path, "b-1", {"t": "fresh"})
-    assert items.snapshot(tmp_path)["b-1"]["version"] == 1
+    # A page that saw version 1 and polls less often than this must see a change.
+    assert items.snapshot(tmp_path)["b-1"]["version"] > 1
 
 
 def test_deleting_an_absent_item_is_false_not_an_error(tmp_path):
