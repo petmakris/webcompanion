@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0
+
+- `webcompanion-journey`: the journey canvas tool, moved here from glasshouse's `journey.py`, with its verbs, arguments and exit codes
+  (`apps`, `register`, `archive`, `ensure`, `link`, `attach`, `watch`, `pending`, `batches`, `event`, `comment`, `reply`, `progress`, `ack`, `rerun`, `purge`, ...; `--help` lists them).
+  A canvas on another machine is reached by running `~/.local/bin/webcompanion-journey` there over ssh (config `remote_journey` overrides; `remote_python` prefixes a python).
+  `webcompanion.journey.store` is its comment-store fold.
+
 ## 1.3.0
 
 - `webcompanion-canvas`: the canvas engine's command line, moved here from glasshouse's `tools/canvas.py`.

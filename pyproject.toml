@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webcompanion"
-version = "1.3.0"
+version = "1.4.0"
 description = "A local always-on companion server: addressable items, comment threads, and an event queue."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -28,6 +28,7 @@ Issues = "https://github.com/petmakris/webcompanion/issues"
 [project.scripts]
 webcompanion = "webcompanion.cli:main"
 webcompanion-canvas = "webcompanion.canvas.cli:main"
+webcompanion-journey = "webcompanion.journey.cli:main"
 
 [project.optional-dependencies]
 # Dev-only. `dependencies` above stays [] -- that is what a `pipx install
@@ -47,5 +48,5 @@ where = ["src"]
 [tool.setuptools.package-data]
 webcompanion = [
   "static/*", "service/*", "py.typed",
-  "shared/static/**/*", "visuals/*.mjs", "visuals/vendor/*", "canvas/static/*", "testing/*.mjs",
+  "shared/static/**/*", "visuals/*.mjs", "visuals/vendor/*", "canvas/static/*", "journey/*.json", "testing/*.mjs",
 ]

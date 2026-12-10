@@ -13,3 +13,4 @@ recursive-include src/webcompanion/shared *
 recursive-include src/webcompanion/visuals *
 recursive-include src/webcompanion/canvas/static *
 recursive-include src/webcompanion/testing *
+recursive-include src/webcompanion/journey *

@@ -39,3 +39,14 @@ def test_console_script_is_declared():
     from pathlib import Path
     t = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
     assert re.search(r'webcompanion-canvas\s*=\s*"webcompanion\.canvas\.cli:main"', t)
+
+
+def test_the_journey_command_is_declared_and_lists_its_verbs():
+    import re
+    from pathlib import Path
+    t = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    assert re.search(r'webcompanion-journey\s*=\s*"webcompanion\.journey\.cli:main"', t)
+    out = subprocess.run([sys.executable, "-m", "webcompanion.journey.cli", "--help"], capture_output=True, text=True)
+    assert out.returncode == 0
+    for verb in ("register", "progress", "apps", "attach"):
+        assert verb in out.stdout
