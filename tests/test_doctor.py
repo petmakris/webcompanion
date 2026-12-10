@@ -82,6 +82,9 @@ def _pretend_installed(monkeypatch, tmp_path):
     anywhere near the real login session."""
     service = tmp_path / "dev.webcompanion.plist"
     service.write_text("<service definition>")
+    pyz = tmp_path / "installed.pyz"
+    pyz.write_text("zipapp")
+    monkeypatch.setattr(doctor, "default_zipapp_path", lambda: pyz)
     monkeypatch.setattr(doctor, "_service_file", lambda: (service, True))
     monkeypatch.setattr(doctor, "_supervisor_knows_the_job", lambda: True)
     return service
@@ -266,3 +269,36 @@ def test_doctor_reports_speech_without_printing_the_key(capsys):
     assert "speech: key set, region westeurope" in out
     assert "expected mode 0600" in out
     assert "SECRET-KEY-123" not in out
+
+
+def test_the_log_tail_does_not_read_the_whole_log(tmp_path, monkeypatch):
+    import io
+    log = tmp_path / "big.log"
+    with log.open("wb") as f:
+        f.truncate(200 * 1024 * 1024)  # sparse
+        f.seek(0, io.SEEK_END)
+        f.write("\n".join(f"γραμμή {i}" for i in range(50)).encode())
+    monkeypatch.setattr(doctor, "log_path", lambda: log)
+    import tracemalloc
+    tracemalloc.start()
+    tail = doctor._log_tail(5)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert tail == [f"γραμμή {i}" for i in range(45, 50)]
+    assert peak < 20 * 1024 * 1024
+
+
+def test_doctor_reports_a_config_it_cannot_read(wired, tmp_path, monkeypatch, capsys):
+    from webcompanion import config as cfgmod
+    _pretend_installed(monkeypatch, tmp_path)
+    monkeypatch.setattr(doctor, "_health", lambda: {"banner": "b", "contract": 1})
+    cfgmod.config_path().write_text("{ not json")
+    assert doctor.run([]) == 1
+    assert "config: UNREADABLE" in capsys.readouterr().out
+
+
+def test_doctor_fails_when_the_installed_service_has_lost_its_zipapp(wired, tmp_path, monkeypatch, capsys):
+    _pretend_installed(monkeypatch, tmp_path)
+    doctor.default_zipapp_path().unlink()
+    assert doctor.run([]) == 1
+    assert "cannot start again" in capsys.readouterr().out

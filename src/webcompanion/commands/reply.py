@@ -30,8 +30,8 @@ def run(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
 
     try:
-        text = Path(args.text).read_text()
-    except OSError as e:
+        text = Path(args.text).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as e:
         print(f"webcompanion: could not read {args.text}: {e}", file=sys.stderr)
         return 1
 

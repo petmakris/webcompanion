@@ -58,7 +58,7 @@ def run(argv: list[str]) -> int:
 
     try:
         payload = json.loads(raw)
-    except json.JSONDecodeError as e:
+    except ValueError as e:
         print(f"webcompanion: {args.items} is not valid JSON: {e}", file=sys.stderr)
         return 1
     bodies = payload.get("items") if isinstance(payload, dict) else None

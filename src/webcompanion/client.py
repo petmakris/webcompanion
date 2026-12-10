@@ -23,16 +23,21 @@ turns each into one of the diagnostic messages a user needs:
 """
 from __future__ import annotations
 
+import http.client
 import json
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
 
-from webcompanion import CONTRACT
+from webcompanion import CONTRACT, paths
 from webcompanion.gate import CONTRACT_HEADER, WRITE_TOKEN_HEADER
 
 REQUEST_TIMEOUT_SECONDS = 10
+
+# No proxy, whatever `http_proxy` says: the daemon is on this machine, and the
+# write token in the headers is not for a proxy to see.
+_open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
 
 
 class DaemonNotConfigured(Exception):
@@ -83,7 +88,14 @@ def _log_path() -> str:
     # here, not imported from an install-service module, because a client
     # error path must never import the module that knows how to install
     # things -- see "The CLI NEVER starts the daemon" in the task brief.
-    return str(Path("~/.claude/webcompanion/webcompanion.log").expanduser())
+    # The names are install_service.service_log_paths'; a test compares the two.
+    name = "dev.webcompanion.log" if sys.platform == "darwin" else "webcompanion.log"
+    return str(paths.state_root() / name)
+
+
+def _sid_path(sid: str) -> str:
+    """`/s/<sid>`, with a sid or slug typed by hand made safe for a URL."""
+    return "/s/" + urllib.parse.quote(sid, safe="")
 
 
 class Client:
@@ -107,24 +119,37 @@ class Client:
         # this module's CONTRACT and have it take effect immediately.
         req.add_header(CONTRACT_HEADER, str(CONTRACT))
         if self.token:
-            req.add_header(WRITE_TOKEN_HEADER, self.token)
+            # Bytes, or a password outside Latin-1 fails before it is sent.
+            req.add_header(WRITE_TOKEN_HEADER, self.token.encode("utf-8"))
         try:
-            with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_SECONDS) as r:
-                raw = r.read().decode("utf-8")
-                parsed = json.loads(raw) if raw.strip().startswith(("{", "[")) else raw
-                return r.status, parsed
+            with _open(req, timeout=REQUEST_TIMEOUT_SECONDS) as r:
+                status = r.status
+                raw = r.read().decode("utf-8", errors="replace")
         except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                raw = e.read().decode("utf-8", errors="replace")
+            except (OSError, http.client.HTTPException):
+                raw = ""  # the status alone still says what happened
             if e.code == 426:
                 raise ContractMismatch(raw) from None
             raise HttpError(e.code, raw) from None
-        except (urllib.error.URLError, OSError) as e:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             raise DaemonUnreachable(self.base_url, _log_path()) from e
+        if not raw.strip().startswith(("{", "[")):
+            return status, raw
+        try:
+            return status, json.loads(raw)
+        except ValueError:
+            raise HttpError(status, f"the answer is not JSON: {raw[:200]}") from None
 
     # ── routes ──────────────────────────────────────────────────────────
     def health(self) -> dict:
-        _, body = self._request("GET", "/health")
-        return body if isinstance(body, dict) else {}
+        status, body = self._request("GET", "/health")
+        if not isinstance(body, dict) or "contract" not in body:
+            # Something else has the port: an answer alone is not our daemon.
+            raise HttpError(status, f"{self.base_url} answered, but it is not the "
+                                    f"webcompanion daemon")
+        return body
 
     def create(self, kind: str, cwd: str, title: str = "", slug: str = "",
                supersede: bool = False, claude_session_id: str = "") -> dict:
@@ -138,30 +163,30 @@ class Client:
         return body
 
     def put_items(self, sid: str, bodies: dict, replace: bool = False) -> None:
-        self._request("PATCH", f"/s/{sid}/items",
+        self._request("PATCH", f"{_sid_path(sid)}/items",
                        {"items": bodies, "replace": replace})
 
     def put_item(self, sid: str, anchor: str, body) -> None:
         quoted = urllib.parse.quote(anchor, safe="")
-        self._request("PUT", f"/s/{sid}/items/{quoted}", body)
+        self._request("PUT", f"{_sid_path(sid)}/items/{quoted}", body)
 
     def get_item(self, sid: str, anchor: str) -> dict:
         quoted = urllib.parse.quote(anchor, safe="")
-        _, body = self._request("GET", f"/s/{sid}/items/{quoted}")
+        _, body = self._request("GET", f"{_sid_path(sid)}/items/{quoted}")
         return body if isinstance(body, dict) else {}
 
     def list_items(self, sid: str) -> dict:
-        _, body = self._request("GET", f"/s/{sid}/items")
+        _, body = self._request("GET", f"{_sid_path(sid)}/items")
         return body if isinstance(body, dict) else {}
 
     def get_thread(self, sid: str, anchor: str) -> dict:
         quoted = urllib.parse.quote(anchor, safe="")
-        _, body = self._request("GET", f"/s/{sid}/threads/{quoted}")
+        _, body = self._request("GET", f"{_sid_path(sid)}/threads/{quoted}")
         return body if isinstance(body, dict) else {"anchor": anchor, "version": 0, "messages": []}
 
     def append_thread(self, sid: str, anchor: str, text: str, role: str = "agent") -> dict:
         quoted = urllib.parse.quote(anchor, safe="")
-        _, body = self._request("POST", f"/s/{sid}/threads/{quoted}",
+        _, body = self._request("POST", f"{_sid_path(sid)}/threads/{quoted}",
                                  {"text": text, "role": role})
         return body if isinstance(body, dict) else {}
 
@@ -173,16 +198,16 @@ class Client:
         return body if isinstance(body, list) else []
 
     def register_assets(self, sid: str, static_root: str, entry: str | None = None) -> None:
-        self._request("POST", f"/s/{sid}/api/assets",
+        self._request("POST", f"{_sid_path(sid)}/api/assets",
                        {"static_root": static_root, "entry": entry})
 
     # `by: claude`: the CLI is Claude's; only an end the user makes on the
     # page or in the IDE wakes the Claude session (server.py `_wake_on_end`).
     def finish(self, sid: str) -> None:
-        self._request("POST", f"/s/{sid}/api/finish", {"by": "claude"})
+        self._request("POST", f"{_sid_path(sid)}/api/finish", {"by": "claude"})
 
     def cancel(self, sid: str) -> None:
-        self._request("POST", f"/s/{sid}/api/cancel", {"by": "claude"})
+        self._request("POST", f"{_sid_path(sid)}/api/cancel", {"by": "claude"})
 
     def forget(self, sid: str, force: bool = False, kind: str = "") -> dict:
         """Delete a session and its whole workspace. Irreversible.
@@ -196,8 +221,9 @@ class Client:
         if force:
             query["force"] = "1"
         suffix = ("?" + urlencode(query)) if query else ""
-        return self._request("DELETE", f"/s/{quote(sid, safe='')}/{suffix}")
+        _, body = self._request("DELETE", f"/s/{quote(sid, safe='')}/{suffix}")
+        return body if isinstance(body, dict) else {}
 
     def unfinish(self, sid: str) -> dict:
-        _, body = self._request("POST", f"/s/{sid}/api/unfinish")
+        _, body = self._request("POST", f"{_sid_path(sid)}/api/unfinish")
         return body if isinstance(body, dict) else {}

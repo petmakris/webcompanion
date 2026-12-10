@@ -100,7 +100,13 @@ _SID_DIR_RE = re.compile(r"^\d{6}-\d{6}-[0-9a-f]{16}$")
 # alone as "last activity" would let a session under active annotation
 # expire mid-use the moment retention is configured. Take the newest mtime
 # across base and its meaningful children instead.
-_AGE_CHILDREN = ("items_dir", "threads_dir", "state_dir")
+#
+# The queue's two directories count as well: a question is a file in events_dir
+# and its ack one in consumed_dir, and neither touches state_dir's own mtime.
+# Without them a question asked on a quiet session is followed, minutes later,
+# by that session being marked finished with the question still unanswered.
+_AGE_CHILDREN = ("items_dir", "threads_dir", "state_dir", "events_dir",
+                 "consumed_dir")
 
 
 def _last_activity(dirs: dict) -> float | None:
@@ -140,6 +146,10 @@ def expire(cfg: Config, registry: Registry) -> int:
         if activity > cutoff:
             continue
         base = paths.base_of(dirs)
+        if base.name != sid:
+            # Not a folder this daemon made for this session (`forget` refuses
+            # such a row too): whatever it points at is not ours to delete.
+            continue
         try:
             shutil.rmtree(base)
         except OSError:
@@ -198,6 +208,25 @@ def expire_idle(cfg: Config, registry: Registry, *,
     return marked
 
 
+def _holds_content(base: Path) -> bool:
+    """Whether a workspace holds an item or a comment thread.
+
+    A row is dropped as soon as ONE of its directories is missing, even an empty
+    one (see `prune_dead_rows`), so "no row points at it" does not mean "nothing
+    is in it". What the user wrote has no other copy, so it is left on disk.
+    Unreadable counts as content: cannot tell, do not delete.
+    """
+    for name in ("items", "threads"):
+        try:
+            if any((base / name).iterdir()):
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
+
+
 def sweep_strays(cfg: Config, kind: str, registry: Registry) -> int:
     """Remove sid-shaped directories under `<workspace_root>/<kind>/` that no
     registry row points at. Never looks outside that one kind directory.
@@ -227,6 +256,8 @@ def sweep_strays(cfg: Config, kind: str, registry: Registry) -> int:
         if not _SID_DIR_RE.match(child.name):
             continue
         if child.name in registered:
+            continue
+        if _holds_content(child):
             continue
         try:
             shutil.rmtree(child)

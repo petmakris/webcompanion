@@ -17,6 +17,7 @@ this command is meant to be re-run on every upgrade.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -99,16 +100,25 @@ def render_plist(*, pyz: Path, log_dir: Path, label: str,
     )
 
 
+def _unit_word(text: str) -> str:
+    """`text` as one word of a systemd ExecStart line: quoted when a space or a
+    quote would split it, with systemd's own `%` and `$` expansions escaped."""
+    text = text.replace("%", "%%").replace("$", "$$")
+    if any(c.isspace() or c in "\"'\\" for c in text):
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return text
+
+
 def render_unit(*, pyz: Path, log_dir: Path | None = None,
                  restart_sec: int = DEFAULT_RESTART_SECONDS) -> str:
     log_dir = Path(log_dir) if log_dir is not None else paths.state_root()
     out_log, err_log = service_log_paths(log_dir, system="linux")
     tmpl = string.Template(_read_template("webcompanion.service"))
     return tmpl.substitute(
-        pyz=str(pyz),
+        pyz=_unit_word(str(pyz)),
         restart_sec=str(int(restart_sec)),
-        out_log=str(out_log),
-        err_log=str(err_log),
+        out_log=str(out_log).replace("%", "%%"),
+        err_log=str(err_log).replace("%", "%%"),
     )
 
 
@@ -144,12 +154,27 @@ def build_zipapp(dest: Path) -> Path:
         # what gets named, even if the working tree is edited mid-build.
         (stamped / buildmod.STAMP_NAME).write_text(
             buildmod.compute(stamped) + "\n")
-        if dest.exists():
-            dest.unlink()
-        zipapp.create_archive(
-            staged, target=dest, interpreter="/usr/bin/env python3",
-            main="webcompanion.cli:main",
-        )
+        if not (stamped / "cli.py").is_file():
+            raise RuntimeError("the package's files could not be copied "
+                               "(run install-service from the installed CLI, not "
+                               "from the zipapp); the installed service is unchanged")
+        # Written by hand, because zipapp's own `main=` drops the exit code.
+        (staged / "__main__.py").write_text(
+            "import sys\nfrom webcompanion.cli import main\nsys.exit(main())\n")
+        # Built beside `dest` and renamed over it. Writing in place left no
+        # archive at all when the build failed half way, and two installs at
+        # once (the git hooks start one per commit) wrote into one file.
+        fd, part = tempfile.mkstemp(dir=str(dest.parent),
+                                    prefix=f".{dest.name}.", suffix=".tmp")
+        os.close(fd)
+        try:
+            zipapp.create_archive(staged, target=part,
+                                  interpreter="/usr/bin/env python3")
+            os.chmod(part, 0o755)
+            os.replace(part, dest)
+        except BaseException:
+            Path(part).unlink(missing_ok=True)
+            raise
     return dest
 
 
@@ -182,14 +207,16 @@ def ensure_config() -> Config:
             raw = json.loads(path.read_text())
         except OSError as e:
             raise ConfigUnreadable(path, str(e)) from e
-        except json.JSONDecodeError as e:
+        except ValueError as e:
             raise ConfigUnreadable(path, f"invalid JSON: {e}") from e
         if not isinstance(raw, dict):
             raise ConfigUnreadable(path, "not a JSON object")
 
     cfg = cfgmod.load(path)
-    if not cfg.token:
-        cfg.token = cfgmod.mint_token()
+    # Written even when the shared password already gives a token: to every
+    # client, no config file means no service is installed here.
+    if not cfg.token or not path.exists():
+        cfg.token = cfg.token or cfgmod.mint_token()
         cfgmod.write(cfg, path)
     return cfg
 
@@ -263,6 +290,11 @@ def run(argv: list[str], *, target_dir: Path | None = None,
     the real CLI), this writes to the real launchd/systemd locations and
     actually loads the service.
     """
+    # Parsed for its refusals: `install-service --help` used to install.
+    argparse.ArgumentParser(
+        prog="webcompanion install-service",
+        description="Build the zipapp, write the launchd plist or systemd "
+                    "unit, and (re)start the service.").parse_args(argv)
     try:
         ensure_config()
     except ConfigUnreadable as e:
@@ -271,7 +303,12 @@ def run(argv: list[str], *, target_dir: Path | None = None,
               file=sys.stderr)
         return 1
 
-    pyz = build_zipapp(default_zipapp_path())
+    try:
+        pyz = build_zipapp(default_zipapp_path())
+    except (OSError, RuntimeError) as e:
+        print(f"webcompanion: could not build the service's zipapp: {e}",
+              file=sys.stderr)
+        return 1
 
     log_dir = paths.state_root()
     system = "darwin" if sys.platform == "darwin" else "linux"

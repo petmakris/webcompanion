@@ -334,3 +334,86 @@ def test_a_throwaway_uninstall_never_reaches_the_real_zipapp(tmp_path, monkeypat
     assert asked, "uninstall considered nothing for removal"
     outside = [p for p in asked if target not in p.parents]
     assert outside == [], f"a throwaway uninstall reached outside {target}"
+
+
+# ── defects found by the December sweep ──────────────────────────────────
+
+import shlex
+
+import pytest
+
+
+def _exec_start(unit: str) -> str:
+    return next(l for l in unit.splitlines() if l.startswith("ExecStart="))[len("ExecStart="):]
+
+
+def test_a_home_with_spaces_and_percent_signs_survives_the_unit_file(tmp_path):
+    pyz = Path("/home/alex doe/50%/$x/web.pyz")
+    unit = svc.render_unit(pyz=pyz, log_dir=Path("/home/alex doe/50%"))
+    words = shlex.split(_exec_start(unit))
+    assert words == ["/usr/bin/env", "python3", "/home/alex doe/50%%/$$x/web.pyz", "serve"]
+    assert "StandardError=append:/home/alex doe/50%%/webcompanion.log" in unit
+
+
+def test_a_first_install_with_the_shared_password_leaves_a_config_behind(tmp_path, monkeypatch):
+    """Every client reads a missing config as "no service is installed here"."""
+    (tmp_path / ".config").mkdir()
+    (tmp_path / ".config" / "shared-token").write_text("blue-river")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg = svc.ensure_config()
+    assert cfg.token == "blue-river"
+    assert json.loads(cfgmod.config_path().read_text())["token"] == ""
+
+
+def test_a_config_that_is_not_utf8_is_refused_not_replaced(tmp_path, monkeypatch):
+    p = tmp_path / "config.json"
+    p.write_bytes(b"\xff\xfe{}")
+    monkeypatch.setattr(cfgmod, "config_path", lambda: p)
+    with pytest.raises(svc.ConfigUnreadable):
+        svc.ensure_config()
+    assert p.read_bytes() == b"\xff\xfe{}"
+
+
+def test_a_build_that_fails_leaves_the_installed_archive_and_no_litter(tmp_path, monkeypatch):
+    pyz = tmp_path / "webcompanion.pyz"
+    pyz.write_text("the old one")
+
+    def fail(source, target, **kw):
+        Path(target).write_text("half")
+        raise OSError("disk full")
+    monkeypatch.setattr(svc.zipapp, "create_archive", fail)
+    with pytest.raises(OSError):
+        svc.build_zipapp(pyz)
+    assert [p.name for p in tmp_path.iterdir()] == ["webcompanion.pyz"]
+    assert pyz.read_text() == "the old one"
+
+
+def test_an_empty_copy_of_the_package_never_replaces_the_archive(tmp_path, monkeypatch, capsys):
+    import contextlib
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    svc.default_zipapp_path().parent.mkdir(parents=True)
+    svc.default_zipapp_path().write_text("the old one")
+    monkeypatch.setattr(svc, "as_file", lambda _: contextlib.nullcontext(empty))
+    assert svc.run([], target_dir=tmp_path / "t") == 1
+    assert svc.default_zipapp_path().read_text() == "the old one"
+    assert "could not build" in capsys.readouterr().err
+
+
+def test_the_zipapp_passes_the_exit_code_on(tmp_path):
+    import subprocess
+    pyz = svc.build_zipapp(tmp_path / "w.pyz")
+    assert subprocess.run([sys.executable, str(pyz), "status"], capture_output=True,
+                          env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}).returncode == 1
+
+
+def test_asking_for_help_installs_nothing(monkeypatch, tmp_path):
+    monkeypatch.setattr(svc, "build_zipapp", lambda dest: pytest.fail("installed"))
+    with pytest.raises(SystemExit):
+        svc.run(["--help"], target_dir=tmp_path)
+
+
+def test_uninstall_says_so_when_a_file_could_not_be_removed(tmp_path, capsys):
+    (tmp_path / "webcompanion.pyz" / "x").mkdir(parents=True)  # unlink fails on a folder
+    assert unins.run([], target_dir=tmp_path) == 1
+    assert "nothing to remove" not in capsys.readouterr().out

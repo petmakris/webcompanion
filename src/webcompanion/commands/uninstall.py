@@ -71,7 +71,8 @@ def _stop(system: str, unit_path: Path, label: str) -> list[str]:
     return problems
 
 
-def _remove(path: Path) -> bool:
+def _remove(path: Path) -> bool | None:
+    """True when removed, False when it was not there, None when it could not be."""
     try:
         path.unlink()
         return True
@@ -79,7 +80,7 @@ def _remove(path: Path) -> bool:
         return False
     except OSError as e:
         print(f"webcompanion: could not remove {path}: {e}", file=sys.stderr)
-        return False
+        return None
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -109,7 +110,10 @@ def run(argv: list[str], *, target_dir: Path | None = None,
               f"not touched")
 
     removed = []
-    if _remove(unit_path):
+    failed = False
+    result = _remove(unit_path)
+    failed |= result is None
+    if result:
         removed.append(str(unit_path))
     # `target_dir` scopes the ZIPAPP too, not just the service file. It used
     # to name only the plist/unit while the zipapp stayed at the real
@@ -118,12 +122,14 @@ def run(argv: list[str], *, target_dir: Path | None = None,
     # actually-installed webcompanion.pyz.
     pyz = (Path(target_dir) / "webcompanion.pyz" if target_dir is not None
            else svc.default_zipapp_path())
-    if _remove(pyz):
+    result = _remove(pyz)
+    failed |= result is None
+    if result:
         removed.append(str(pyz))
 
     for path in removed:
         print(f"removed: {path}")
-    if not removed:
+    if not removed and not failed:
         print("webcompanion: nothing to remove -- no service files were "
               "installed at the default locations.")
 
@@ -132,7 +138,7 @@ def run(argv: list[str], *, target_dir: Path | None = None,
     print(f"  workspaces (your sessions):     {paths.workspace_root(cfgmod.load())}")
     print("  remove them yourself if you really mean to; nothing else will.")
 
-    if problems:
+    if problems or failed:
         for problem in problems:
             print(f"webcompanion: {problem}", file=sys.stderr)
         return 1

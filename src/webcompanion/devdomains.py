@@ -12,8 +12,11 @@ def webcompanion_url(tool: str) -> str:
     `tool` is the path of the `@devdomains` command. A missing tool, a failure or a timeout
     gives "" so the caller falls back to loopback."""
     try:
-        out = subprocess.run([tool, "url", "webcompanion"], capture_output=True, text=True,
-                             timeout=URL_TIMEOUT_S).stdout.strip()
+        proc = subprocess.run([tool, "url", "webcompanion"], capture_output=True, text=True,
+                              errors="replace", timeout=URL_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError):
         return ""
-    return out if out.startswith("http") else ""
+    out = proc.stdout.strip()
+    if proc.returncode != 0 or len(out.split()) != 1:
+        return ""
+    return out if out.startswith(("http://", "https://")) else ""

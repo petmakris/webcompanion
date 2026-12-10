@@ -423,3 +423,47 @@ def test_migrate_apply_under_the_guard_touches_nothing_in_the_real_home(
     after = (sorted(p.name for p in real_claude.iterdir())
              if real_claude.is_dir() else None)
     assert after == before, "migrate --apply changed the real ~/.claude"
+
+
+def test_a_session_id_the_new_layout_cannot_hold_is_flagged_before_anything_moves(tmp_path):
+    ws = _old_workspace(tmp_path / "old", "deck", "bad.sid", "s", [])
+    other = tmp_path / "old2"
+    _old_workspace(other, "annotate", "good-sid", "t", [])
+    cfg = Config(workspace_root=tmp_path / "new")
+    reg = Registry(tmp_path / "state")
+    rows = migrate.plan([tmp_path / "old" / "deck", other / "annotate"])
+    summary = migrate.apply(rows, cfg, reg)
+    assert ws.is_dir()
+    assert summary["errors"] == 1 and summary["moved"] == 1
+
+
+def test_content_that_is_not_utf8_is_read_only_and_does_not_stop_the_migration(tmp_path):
+    ws = _old_workspace(tmp_path / "old", "annotate", "sid-1", "s", [])
+    (ws / "response" / "blocks.json").write_bytes(b"\xff\xfe")
+    reg = Registry(tmp_path / "state")
+    summary = migrate.apply(migrate.plan([tmp_path / "old" / "annotate"]),
+                            Config(workspace_root=tmp_path / "new"), reg)
+    assert summary["read_only"] == 1
+    assert reg.lookup("sid-1") is not None
+
+
+def test_a_daemon_that_is_slow_or_failing_still_counts_as_running(monkeypatch):
+    import socket
+    import urllib.error
+
+    from webcompanion import client
+    from webcompanion import config as cfgmod
+    cfgmod.write(Config(port=1, token="t"))
+    c = client.Client("http://127.0.0.1:1")
+
+    def raises(exc):
+        def boom(*a, **k):
+            raise exc
+        return boom
+    for exc, running in ((socket.timeout("timed out"), True),
+                         (urllib.error.URLError(socket.timeout("timed out")), True),
+                         (urllib.error.URLError(ConnectionRefusedError(111, "no")), False)):
+        monkeypatch.setattr(client, "_open", raises(exc))
+        assert migrate._daemon_is_answering() is running, exc
+    monkeypatch.setattr(client.Client, "_request", raises(client.HttpError(500, "oops")))
+    assert migrate._daemon_is_answering() is True

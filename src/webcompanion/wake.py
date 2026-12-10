@@ -246,29 +246,35 @@ class Listeners:
         return {"member": True if found["known"] else None, "alive": found["alive"]}
 
     def _refresh(self, claude_session_id: str) -> None:
+        asked = time.monotonic()
+        state = self.fetch(claude_session_id)
+        with self.lock:
+            last = self.seen.get(claude_session_id)
+            # A read that began earlier and ended later knows less.
+            if last is None or last["asked"] <= asked:
+                self.seen[claude_session_id] = dict(state, checked_at=time.time(), asked=asked)
+
+    def _refresh_behind(self, claude_session_id: str) -> None:
         try:
-            state = self.fetch(claude_session_id)
+            self._refresh(claude_session_id)
         finally:
             with self.lock:
                 self.busy.discard(claude_session_id)
-        with self.lock:
-            self.seen[claude_session_id] = dict(state, checked_at=time.time())
 
     def get(self, claude_session_id: str, *, wait: bool = False) -> dict:
         """The last answer (alive None while none came yet), asking again
         behind it when it is older than the ttl. `wait` reads it fresh now."""
         with self.lock:
             last = self.seen.get(claude_session_id)
-            stale = wait or last is None or time.time() - last["checked_at"] > self.ttl
-            start = stale and claude_session_id not in self.busy
+            stale = last is None or time.monotonic() - last["asked"] > self.ttl
+            start = stale and not wait and claude_session_id not in self.busy
             if start:
                 self.busy.add(claude_session_id)
-        if start:
-            if wait:
-                self._refresh(claude_session_id)
-            else:
-                threading.Thread(target=self._refresh, args=(claude_session_id,),
-                                 daemon=True, name="webcompanion-listener").start()
+        if wait:
+            self._refresh(claude_session_id)
+        elif start:
+            threading.Thread(target=self._refresh_behind, args=(claude_session_id,),
+                             daemon=True, name="webcompanion-listener").start()
         with self.lock:
             last = self.seen.get(claude_session_id)
         if last is None:

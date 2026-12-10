@@ -491,3 +491,54 @@ def test_an_event_another_watcher_archived_first_does_not_crash_the_loop(tmp_pat
     assert out.count("WEBCOMPANION_EVENT") == 1
     assert out.strip().endswith("WEBCOMPANION_FINISHED skill=journey sid=sid-3")
     assert (consumed_dir / f"{event_id}.json").exists()
+
+
+def test_forgetting_a_session_during_an_ack_wait_ends_the_watch(tmp_path):
+    import shutil
+    base = tmp_path / "ws"
+    state = base / "state"
+    events_dir, consumed = state / "events", state / "consumed"
+    _write_event(events_dir, "00000000000000000001-1-000000", {"text": "hi"})
+    buf = io.StringIO()
+    rc = run_with_hard_timeout(
+        lambda: watch.watch_loop("deck", "s", state, events_dir, consumed, out=buf,
+                                 poll_seconds=0.001, ack_timeout_seconds=10.0,
+                                 sleep=lambda _s: shutil.rmtree(base)))
+    assert rc == 0
+    assert buf.getvalue().strip().endswith("WEBCOMPANION_CANCELLED skill=deck sid=s")
+
+
+def test_an_event_archived_just_before_it_is_read_does_not_crash_the_loop(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    gone = [tmp_path / "events" / "gone.json"]
+    monkeypatch.setattr(watch, "_next_event", lambda d: gone.pop() if gone else None)
+    buf = io.StringIO()
+    rc = run_with_hard_timeout(
+        lambda: watch.watch_loop("deck", "s", state, tmp_path / "events", tmp_path / "consumed",
+                                 out=buf, poll_seconds=0.001,
+                                 sleep=lambda _s: (state / "finished").touch()))
+    assert rc == 0
+    assert "WEBCOMPANION_EVENT" not in buf.getvalue()
+
+
+def test_a_dropped_event_is_announced_at_once(tmp_path):
+    """Through a pipe, an unflushed banner stays in the buffer until the next event."""
+    state = tmp_path / "state"
+    state.mkdir()
+    _write_event(tmp_path / "events", "00000000000000000001-1-000000", {"text": "hi"})
+    shown = []
+
+    class Pipe(io.StringIO):
+        def flush(self):
+            shown.append(self.getvalue())
+
+    def sleep(_s):
+        if "WEBCOMPANION_DROPPED" in pipe.getvalue():
+            (state / "finished").touch()
+    pipe = Pipe()
+    run_with_hard_timeout(
+        lambda: watch.watch_loop("deck", "s", state, tmp_path / "events", tmp_path / "consumed",
+                                 out=pipe, poll_seconds=0.001, ack_timeout_seconds=0.002,
+                                 max_emits=1, sleep=sleep))
+    assert "WEBCOMPANION_DROPPED" in shown[-1]

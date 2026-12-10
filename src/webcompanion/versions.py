@@ -38,7 +38,7 @@ def body_hash(body: dict) -> str:
 def _load_chain(path: Path) -> dict[str, list[str]]:
     try:
         raw = json.loads(Path(path).read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
     if not isinstance(raw, dict):
         return {}

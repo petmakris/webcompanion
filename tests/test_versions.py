@@ -175,3 +175,10 @@ def test_unlocked_variant_loses_updates(tmp_path):
     chain_data = json.loads((p).read_text())
     incomplete = [i for i in range(8) if len(chain_data.get(f"b-{i}", [])) < 2]
     assert incomplete, f"Harness does not create contention; no lost updates observed: {chain_data}"
+
+
+def test_a_chain_file_that_is_not_utf8_does_not_block_every_write(tmp_path):
+    from webcompanion import versions as v
+    chain = tmp_path / "chain.json"
+    chain.write_bytes(b"\xff\xfe\x00")
+    assert v.derive_versions(chain, {"a": {"x": 1}}) == {"a": 1}

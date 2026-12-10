@@ -229,3 +229,12 @@ def test_preflight_is_silent_when_the_builds_agree(wired, capsys):
     assert _common.preflight(_common.client_from_config()) is None
 
     assert capsys.readouterr().err == ""
+
+
+def test_an_editors_dangling_lock_file_does_not_break_the_build_id(tmp_path):
+    """Emacs marks an unsaved file with a link to nowhere, `.#server.py`. In an
+    editable install that made every command die with a traceback."""
+    pkg = _pkg(tmp_path, **{"server.py": "x = 1\n"})
+    before = build.compute(pkg)
+    (pkg / ".#server.py").symlink_to("alex@host.1234")
+    assert build.compute(pkg) == before

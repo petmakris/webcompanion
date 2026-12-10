@@ -219,3 +219,11 @@ def test_serve_still_refuses_when_it_cannot_ask_who_holds_the_port(tmp_path, mon
     finally:
         client.close()
         accepted.close()
+
+
+def test_asking_for_help_does_not_start_the_daemon(monkeypatch):
+    import pytest
+    from webcompanion.commands import serve as mod
+    monkeypatch.setattr(mod, "Daemon", lambda cfg: pytest.fail("started a daemon"))
+    with pytest.raises(SystemExit):
+        mod.run(["--help"])

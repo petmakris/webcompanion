@@ -103,3 +103,25 @@ def test_mint_token_is_unguessable_and_unique():
     a, b = cfgmod.mint_token(), cfgmod.mint_token()
     assert a != b
     assert len(a) >= 32
+
+
+def test_a_file_that_is_not_utf8_falls_back_instead_of_raising(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_bytes(b"\xff\xfe{}")
+    assert cfgmod.load(p).port == cfgmod.DEFAULT_PORT
+
+
+@pytest.mark.parametrize("port", [0, -3, 65536, 99999])
+def test_a_port_nothing_can_listen_on_is_the_default(tmp_path, port):
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"port": port}))
+    assert cfgmod.load(p).port == cfgmod.DEFAULT_PORT
+
+
+@pytest.mark.parametrize("value", [0, -3])
+def test_a_limit_of_zero_or_less_is_off_not_every_session(tmp_path, value):
+    # Taken literally, retention_days 0 deleted every session on the next start.
+    p = tmp_path / "config.json"
+    p.write_text(json.dumps({"retention_days": value, "idle_expiry_hours": value}))
+    cfg = cfgmod.load(p)
+    assert cfg.retention_days is None and cfg.idle_expiry_hours is None

@@ -322,3 +322,42 @@ def test_the_client_sends_by_claude_on_end(monkeypatch):
     c.finish("s1")
     c.cancel("s1")
     assert seen == [("/s/s1/api/finish", {"by": "claude"}), ("/s/s1/api/cancel", {"by": "claude"})]
+
+
+def test_a_fresh_read_does_not_settle_for_the_one_already_running():
+    """A push asks "does my session run now?" while a poll's slower, older read is
+    in flight: it got the old answer (or none), and the old read then replaced
+    the new one."""
+    gate, n = threading.Event(), []
+
+    def fetch(sid):
+        n.append(sid)
+        if len(n) == 1:
+            gate.wait(5)
+            return {"member": True, "alive": False}
+        return {"member": True, "alive": True}
+
+    lis = wake.Listeners(ttl=60, fetch=fetch)
+    lis.get(CLAUDE)
+    end = time.time() + 3
+    while not n and time.time() < end:
+        time.sleep(0.01)
+    assert lis.get(CLAUDE, wait=True)["alive"] is True
+    gate.set()
+    while lis.busy and time.time() < end:
+        time.sleep(0.01)
+    assert lis.get(CLAUDE)["alive"] is True
+
+
+def test_a_clock_set_back_does_not_freeze_the_listener_state(monkeypatch):
+    n = []
+    lis = wake.Listeners(ttl=0.05, fetch=lambda sid: n.append(sid) or {"member": True, "alive": True})
+    lis.get(CLAUDE, wait=True)
+    back = time.time() - 3600
+    monkeypatch.setattr(wake.time, "time", lambda: back)
+    time.sleep(0.1)
+    lis.get(CLAUDE)
+    end = time.monotonic() + 3
+    while len(n) < 2 and time.monotonic() < end:
+        time.sleep(0.01)
+    assert len(n) == 2

@@ -80,14 +80,24 @@ def load(path: Path | None = None) -> Config:
     path = Path(path) if path is not None else config_path()
     try:
         raw = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError):
-        return Config()
+    except (OSError, ValueError):  # ValueError: not JSON, or not even UTF-8
+        return Config(token=shared_token())
     if not isinstance(raw, dict):
-        return Config()
+        return Config(token=shared_token())
 
     def _int(key: str, default):
         v = raw.get(key, default)
         return v if isinstance(v, int) and not isinstance(v, bool) else default
+
+    def _port() -> int:
+        """A port nothing can listen on would make the service crash on every start."""
+        v = _int("port", DEFAULT_PORT)
+        return v if 0 < v < 65536 else DEFAULT_PORT
+
+    def _at_least_one(v):
+        """Zero or less turns a limit off. Taken literally it would put every session
+        past the limit: `retention_days: 0` would delete them all on the next start."""
+        return v if v is not None and v > 0 else None
 
     def _str(key: str, default):
         v = raw.get(key, default)
@@ -129,11 +139,12 @@ def load(path: Path | None = None) -> Config:
     own_token = _str("token", "")
     shared = "" if own_token else shared_token()
     return Config(
-        port=_int("port", DEFAULT_PORT),
+        port=_port(),
         token=own_token or shared,
         bind=_str("bind", DEFAULT_BIND),
-        retention_days=_int("retention_days", None) if raw.get("retention_days") is not None else None,
-        idle_expiry_hours=_int_or_none("idle_expiry_hours", DEFAULT_IDLE_EXPIRY_HOURS),
+        retention_days=_at_least_one(_int("retention_days", None)),
+        idle_expiry_hours=_at_least_one(
+            _int_or_none("idle_expiry_hours", DEFAULT_IDLE_EXPIRY_HOURS)),
         workspace_root=ws,
         tailscale_owner_login=tailscale_owner_login,
     )

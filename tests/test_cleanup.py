@@ -37,7 +37,8 @@ def test_retention_when_configured_removes_only_the_expired(tmp_path):
     # the newest mtime across base, items_dir, threads_dir and state_dir, so
     # a genuinely dormant workspace has all of them old, not just its base.
     os.utime(paths.base_of(old), (ancient, ancient))
-    for key in ("items_dir", "threads_dir", "state_dir"):
+    for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir"):
         os.utime(old[key], (ancient, ancient))
     assert cleanup.expire(cfg, reg) == 1
     assert not paths.base_of(old).exists()
@@ -347,7 +348,8 @@ def test_expire_idle_marks_a_session_idle_past_the_threshold_finished(tmp_path):
     dirs = _session(reg, cfg, "annotate", "idle-one")
     stale = time.time() - 3600 * 48
     os.utime(paths.base_of(dirs), (stale, stale))
-    for key in ("items_dir", "threads_dir", "state_dir"):
+    for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir"):
         os.utime(dirs[key], (stale, stale))
 
     assert cleanup.expire_idle(cfg, reg, is_terminal=is_terminal,
@@ -383,7 +385,8 @@ def test_expire_idle_never_touches_an_already_finished_session(tmp_path):
     dirs = _session(reg, cfg, "annotate", "already-finished")
     stale = time.time() - 3600 * 48
     os.utime(paths.base_of(dirs), (stale, stale))
-    for key in ("items_dir", "threads_dir", "state_dir"):
+    for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir"):
         os.utime(dirs[key], (stale, stale))
     _mark(Path(dirs["state_dir"]), _FINISHED_MARKER)
     marker_mtime_before = (Path(dirs["state_dir"]) / _FINISHED_MARKER).stat().st_mtime
@@ -405,7 +408,8 @@ def test_expire_idle_never_touches_an_already_cancelled_session(tmp_path):
     dirs = _session(reg, cfg, "annotate", "already-cancelled")
     stale = time.time() - 3600 * 48
     os.utime(paths.base_of(dirs), (stale, stale))
-    for key in ("items_dir", "threads_dir", "state_dir"):
+    for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir"):
         os.utime(dirs[key], (stale, stale))
     _mark(Path(dirs["state_dir"]), _CANCELLED_MARKER)
 
@@ -440,7 +444,8 @@ def test_expire_idle_does_nothing_when_unconfigured(tmp_path):
     dirs = _session(reg, cfg, "annotate", "would-be-idle")
     stale = time.time() - 3600 * 24 * 30
     os.utime(paths.base_of(dirs), (stale, stale))
-    for key in ("items_dir", "threads_dir", "state_dir"):
+    for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir"):
         os.utime(dirs[key], (stale, stale))
 
     assert cleanup.expire_idle(cfg, reg, is_terminal=is_terminal,
@@ -467,7 +472,8 @@ def test_expire_idle_ignores_small_local_fakes_too(tmp_path):
     dirs = _session(reg, cfg, "annotate", "fake-injected")
     stale = time.time() - 3600 * 5
     os.utime(paths.base_of(dirs), (stale, stale))
-    for key in ("items_dir", "threads_dir", "state_dir"):
+    for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir"):
         os.utime(dirs[key], (stale, stale))
 
     assert cleanup.expire_idle(cfg, reg, is_terminal=fake_is_terminal,
@@ -501,7 +507,8 @@ def _age(dirs, seconds):
     import os
     stale = time.time() - seconds
     os.utime(paths.base_of(dirs), (stale, stale))
-    for key in ("items_dir", "threads_dir", "state_dir"):
+    for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir"):
         os.utime(dirs[key], (stale, stale))
 
 
@@ -537,3 +544,64 @@ def test_retention_never_deletes_a_journey_session(tmp_path):
 
 def test_icons_is_a_persistent_kind():
     assert paths.PERSISTENT_KINDS == frozenset({"journey", "draw", "icons"})
+
+
+def _live_session(tmp_path, sid, **config):
+    cfg = Config(workspace_root=tmp_path / "ws", **config)
+    reg = Registry(tmp_path / "state")
+    dirs = paths.make_session_dirs(cfg, "deck", sid)
+    reg.create("deck", sid, dirs, {"title": "live"}, str(tmp_path))
+    return cfg, reg, dirs
+
+
+def test_a_question_just_asked_keeps_its_session_open(tmp_path):
+    """A queued question is a file in events_dir and touches no other folder, so
+    the session was marked finished with the question still unanswered."""
+    from webcompanion import events
+    is_terminal, mark_finished = _server_injections()
+    cfg, reg, dirs = _live_session(tmp_path, "251231-000000-0123456789abcdef",
+                                   idle_expiry_hours=12)
+    _age(dirs, 13 * 3600)
+    events.append(dirs["events_dir"], {"anchor": "a", "text": "why?"})
+    assert cleanup.expire_idle(cfg, reg, is_terminal=is_terminal,
+                               mark_finished=mark_finished) == 0
+
+
+def test_an_ack_counts_as_activity_for_retention(tmp_path):
+    from webcompanion.commands import ack
+    cfg, reg, dirs = _live_session(tmp_path, "251231-000000-0123456789abcdef",
+                                   retention_days=1)
+    _age(dirs, 3 * 86400)
+    ack.write_ack(dirs["consumed_dir"], "e1")
+    assert cleanup.expire(cfg, reg) == 0
+    assert dirs["items_dir"].is_dir()
+
+
+def test_retention_never_deletes_a_folder_that_is_not_the_sessions_own(tmp_path):
+    reg = Registry(tmp_path / "state")
+    project = tmp_path / "project"
+    dirs = {key: project / key[:-4] for key in ("items_dir", "threads_dir", "state_dir", "events_dir",
+                "consumed_dir")}
+    for d in dirs.values():
+        d.mkdir(parents=True)
+    reg.create("deck", "251231-000000-0123456789abcdef", dirs, {}, str(tmp_path))
+    _age(dirs, 30 * 86400)
+    cleanup.expire(Config(workspace_root=tmp_path / "ws", retention_days=1), reg)
+    assert project.is_dir()
+
+
+def test_one_missing_empty_folder_does_not_delete_the_whole_session(tmp_path):
+    """Something cleared the empty `assets` folder (a backup tool, `find -empty
+    -delete`). The row was dropped for it, and the stray sweep then deleted
+    the session's items and comments."""
+    cfg, reg, _ = _live_session(tmp_path, "251231-000000-0123456789abcdef")
+    sid = "251231-000000-cafebabecafebabe"
+    dirs = paths.make_session_dirs(cfg, "deck", sid)
+    reg.create("deck", sid, dirs, {"title": "hurt"}, str(tmp_path))
+    comment = dirs["threads_dir"] / "a.json"
+    comment.write_text("{}")
+    dirs["assets_dir"].rmdir()
+
+    cleanup.sweep(cfg, reg)
+
+    assert comment.exists()

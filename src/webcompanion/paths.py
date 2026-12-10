@@ -22,7 +22,7 @@ from webcompanion.atomic import write_text_atomic
 from webcompanion.config import Config
 
 # A kind names a directory, so it must not be able to escape one.
-VALID_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
+VALID_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}\Z")
 
 # Kinds whose sessions are meant to live for good: one per subject, reopened
 # for weeks, the only copy of what was said on them. Idle expiry never
@@ -32,7 +32,7 @@ VALID_KIND_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 # (glasshouse's /draw); `icons` is the one picture library picker at a
 # fixed link (glasshouse's /icons), whose requests wait for days.
 PERSISTENT_KINDS = frozenset({"journey", "draw", "icons"})
-VALID_SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+VALID_SID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}\Z")
 
 MARKER_FILE = "workspace.json"
 
@@ -99,6 +99,6 @@ def write_marker(base: Path, sid: str, kind: str, cwd: str) -> None:
 def read_marker(base: Path) -> dict:
     try:
         data = json.loads((Path(base) / MARKER_FILE).read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
