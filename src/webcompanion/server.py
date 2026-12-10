@@ -299,6 +299,15 @@ def _editor_command(target: Path, line: int | None) -> list[str]:
     return ["xdg-open", str(target)]
 
 
+class _HTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, handler):
+        if ":" in address[0]:  # `bind: "::1"`
+            self.address_family = socket.AF_INET6
+        super().__init__(address, handler)
+
+
 class Daemon:
     def __init__(self, cfg: Config, state_root: Path | None = None,
                  sweep_interval_seconds: float = DEFAULT_SWEEP_INTERVAL_SECONDS):
@@ -334,7 +343,7 @@ class Daemon:
         """
         assert self._httpd is not None
         host, port = self._httpd.server_address[:2]
-        return f"http://{host}:{port}"
+        return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
 
     def _record_sweep_problem(self, **fields) -> None:
         """Drop the durable marker `doctor` reads. A stderr line alone means
@@ -411,8 +420,7 @@ class Daemon:
         else:
             self._clear_sweep_problem()
         handler = _make_handler(self)
-        self._httpd = ThreadingHTTPServer((self.cfg.bind, self.cfg.port), handler)
-        self._httpd.daemon_threads = True
+        self._httpd = _HTTPServer((self.cfg.bind, self.cfg.port), handler)
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()
 
@@ -1710,8 +1718,20 @@ def _make_handler(daemon: Daemon):
                 return
             line = payload.get("line")
             line = line if isinstance(line, int) and not isinstance(line, bool) and line > 0 else None
+            # `key` names the session a relative file belongs to; without it the
+            # file would be looked for in the daemon's own folder.
+            root = ""
+            key = payload.get("key")
+            if key is not None and not Path(file_).is_absolute():
+                if not isinstance(key, str):
+                    self._text(400, "key must be a session id or slug")
+                    return
+                resolved, dirs = self._session(key)
+                if resolved is None:
+                    return
+                root = str(dirs.get("_cwd") or "")
             try:
-                target = Path(file_).resolve()
+                target = Path(root, file_).resolve()
             except (OSError, ValueError, RuntimeError) as e:
                 self._text(400, "path could not be resolved (%s)" % e.__class__.__name__)
                 return

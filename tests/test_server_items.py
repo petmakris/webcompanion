@@ -368,3 +368,23 @@ def test_a_read_racing_a_write_never_bumps_the_version_twice(tmp_path, monkeypat
     writer.join(5)
     monkeypatch.setattr(items, "load_all", real)
     assert items.versions_of(tmp_path)["a"] == 2
+
+
+def test_open_in_editor_takes_a_relative_file_of_the_session_key_names(tmp_path, call, monkeypatch):
+    """The page sends the session's slug or id as `key` with a relative file. It
+    was never read, so the file was looked for in the daemon's own folder."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "a.py").write_text("x = 1\n")
+    (tmp_path / "secret.txt").write_text("x")
+    opened = []
+    monkeypatch.setattr("webcompanion.server.subprocess.Popen", lambda cmd, **kw: opened.append(cmd))
+    s = _session(call, cwd=str(repo))
+    for key in (s["sid"], s["slug"]):
+        status, body = call("POST", "/api/open", {"file": "a.py", "key": key})
+        assert (status, body["opened"]) == (200, str(repo / "a.py"))
+    assert len(opened) == 2
+    assert call("POST", "/api/open", {"file": "../secret.txt", "key": s["sid"]})[0] == 403
+    assert call("POST", "/api/open", {"file": "a.py", "key": "nobody"})[0] == 404
+    assert call("POST", "/api/open", {"file": "a.py", "key": 3})[0] == 400
+    assert len(opened) == 2
