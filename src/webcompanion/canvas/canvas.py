@@ -126,6 +126,7 @@ thumbnail (the canvas draws only the new image).
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -182,8 +183,34 @@ def slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40] or "canvas"
 
 
+def _mark(text: str) -> str:
+    return hashlib.sha1(text.encode()).hexdigest()[:8]
+
+
+def canvas_id(title: str) -> str:
+    """A canvas's id from its title. One with no letter of a-z (Greek, say) gets a mark of its own: two such
+    canvases must not share the view and folds a browser keeps under the id."""
+    s = slug(title)
+    return s if s != "canvas" or title.lower().strip() == "canvas" else f"canvas-{_mark(title)}"
+
+
+def shot_keys(labels: Any) -> dict[str, str]:
+    """The key of each shot label. Labels in other letters ("Υπολογιστής", "Κινητό") slug to the same word; they get
+    a key of their own."""
+    out: dict[str, str] = {}
+    for label in labels:
+        same = [x for x in labels if slug(x) == slug(label)]
+        out[label] = f"s-{_mark(label)}" if len(set(same)) > 1 and not label.isascii() else slug(label)
+    return out
+
+
+def _url(f: str) -> str:
+    """A file's path as a link: a # or a ? in its name must not end it."""
+    return re.sub(r'[%#?"\\]', lambda m: f"%{ord(m.group()):02X}", f)
+
+
 def _file_problem(f: Any, base: Path | None) -> str | None:
-    if not isinstance(f, str) or not f or f.startswith("/") or ".." in Path(f).parts:
+    if not isinstance(f, str) or not f or f.startswith("/") or ".." in Path(f).parts or "\0" in f:
         return "a path relative to the manifest, inside its folder."
     if base is not None and not (base / f).is_file():
         return f"{f} does not exist."
@@ -228,7 +255,7 @@ def check(m: Any, base: Path | None = None) -> list[str]:
         errs.append("board_width: a number of pixels from 40 to 4000.")
     if "nodes" in m:
         errs += check_nodes(m["nodes"])
-    if "depth" in m:
+    if m.get("depth") is not None:
         # A depth outline stands alone: no boards, nodes, session or comments beside it (v1).
         errs += depth_mod.check_depth(m)
         if not m.get("groups"):
@@ -289,7 +316,8 @@ def check(m: Any, base: Path | None = None) -> list[str]:
             if not isinstance(shots, list) or not shots:
                 errs.append(f"{bat}.shots: a non-empty list is required.")
                 continue
-            keys = set()
+            keys: dict[str, str] = {}
+            names = shot_keys([s["label"] for s in shots if isinstance(s, dict) and isinstance(s.get("label"), str)])
             for si, s in enumerate(shots):
                 sat = f"{bat}.shots[{si}]"
                 if not isinstance(s, dict):
@@ -298,10 +326,10 @@ def check(m: Any, base: Path | None = None) -> list[str]:
                 label = s.get("label", "Shot")
                 if not isinstance(label, str) or not SHOT_SLUG.match(slug(label)):
                     errs.append(f"{sat}.label: a short name such as Desktop or Phone.")
-                elif slug(label) in keys:
+                elif names.get(label, slug(label)) in keys:
                     errs.append(f"{sat}.label: {label} twice on one board.")
                 else:
-                    keys.add(slug(label))
+                    keys[names.get(label, slug(label))] = label
                 why = _file_problem(s.get("file"), base)
                 if why:
                     errs.append(f"{sat}.file: {why}")
@@ -458,7 +486,7 @@ def check_nodes(n: Any) -> list[str]:
                     errs.append(f"{at}.{k}: a number of world pixels{' above 0' if k in ('w', 'h') else ''}.")
             if "title" in it and not isinstance(it["title"], str):
                 errs.append(f"{at}.title: must be a string.")
-            if "variant" in it and it["variant"] not in vids:
+            if "variant" in it and not (isinstance(it["variant"], str) and it["variant"] in vids):
                 errs.append(f"{at}.variant: one of the canvas's variants ({', '.join(sorted(vids)) or 'none declared'}).")
             if kind == "frames":
                 if it.get("shape", "panel") not in ("panel", "heading", "funnel"):
@@ -481,7 +509,11 @@ def check_nodes(n: Any) -> list[str]:
                 if k in it:
                     errs += _rows_problems(it[k], f"{at}.{k}")
             errs += _card_problems(it, at)
-    for i, e in enumerate(n.get("edges", [])):
+    edges = n.get("edges", [])
+    if not isinstance(edges, list):
+        errs.append("nodes.edges: must be a list.")
+        edges = []
+    for i, e in enumerate(edges):
         at = f"nodes.edges[{i}]"
         if not isinstance(e, dict) or not isinstance(e.get("from"), str):
             errs.append(f'{at}: {{"from": id, "to": id or {{"x","y"}}}}.')
@@ -500,7 +532,7 @@ def check_nodes(n: Any) -> list[str]:
         if "flow" in e and e["flow"] not in (True, False, "slow"):
             errs.append(f'{at}.flow: true or "slow".')
     # Every id an edge or an internal link names must exist.
-    for i, e in enumerate(n.get("edges", [])):
+    for i, e in enumerate(edges):
         if isinstance(e, dict):
             for end in (e.get("from"), e.get("to")):
                 if isinstance(end, str) and end not in ids:
@@ -508,7 +540,7 @@ def check_nodes(n: Any) -> list[str]:
     for it in n.get("items", []) if isinstance(n.get("items"), list) else []:
         if not isinstance(it, dict):
             continue
-        links = [it.get("href")] + [r.get("href") for k in ("facts", "details", "chips", "status", "code") for r in (it.get(k) or []) if isinstance(r, dict)]
+        links = [it.get("href")] + [r.get("href") for k in ("facts", "details", "chips", "status", "code") for r in (it[k] if isinstance(it.get(k), list) else []) if isinstance(r, dict)]
         links += [it[k].get("href") for k in ("owner",) if isinstance(it.get(k), dict)]
         for h in links:
             if isinstance(h, str) and h.startswith("#") and h[1:] not in ids:
@@ -539,11 +571,19 @@ def _scale(src: Path, width: float) -> float:
         return im.size[0] / width if width else 1.0
 
 
+def _size(f: Path) -> tuple[int, int] | None:
+    try:
+        with _image().open(f) as im:
+            return im.size
+    except OSError:
+        return None
+
+
 def make_thumbs(src: Path, out: Path, stem: str, aspect: float, frame_w: float) -> tuple[list[str], int, int, bool]:
     """WebP thumbnails of the frame's part of the image, at the drawn width and twice it.
 
     Returns their paths relative to `out`, the first one's size and whether the frame crops the image.
-    An existing thumbnail newer than its source is kept.
+    An existing thumbnail newer than its source and of the size wanted is kept.
     """
     Image = _image()
     with Image.open(src) as im:
@@ -560,13 +600,19 @@ def make_thumbs(src: Path, out: Path, stem: str, aspect: float, frame_w: float) 
             th = max(1, round(crop_h * tw / w))
             rel = f"thumbs/{stem}.{tier}.webp"
             dest = out / rel
-            if not (dest.is_file() and dest.stat().st_mtime >= src.stat().st_mtime):
+            if not (dest.is_file() and dest.stat().st_mtime >= src.stat().st_mtime and _size(dest) == (tw, th)):
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                part.resize((tw, th), Image.LANCZOS).save(dest, "WEBP", quality=90, method=4)
+                half = dest.with_name(dest.name + ".part")      # a build stopped halfway leaves no cut thumbnail behind
+                part.resize((tw, th), Image.LANCZOS).save(half, "WEBP", quality=90, method=4)
+                os.replace(half, dest)
             paths.append(rel)
             if tier == 1:
                 size = (tw, th)
         return paths, size[0], size[1], cropped
+
+
+def _stem(f: str) -> str:
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", str(Path(f).with_suffix("")))
 
 
 def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> dict:
@@ -579,8 +625,11 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> 
                 if "width" not in s or "height" not in s:
                     Image = Image or _image()
                     with Image.open(base / s["file"]) as im:
-                        s.setdefault("width", im.size[0])
-                        s.setdefault("height", im.size[1])
+                        w, h = im.size
+                    # one of the two given: the other keeps the image's proportions
+                    if "width" in s or "height" in s:
+                        w, h = (s["width"], s["width"] * h / w) if "width" in s else (s["height"] * w / h, s["height"])
+                    s["width"], s["height"] = w, h
     first = next((s for g in groups for b in g.get("boards", []) for s in b["shots"][:1]), None)
     if first is None:
         height = 300.0
@@ -589,6 +638,12 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> 
         width = m.get("board_width") or (480 if aspect <= 1 else 300)
         height = width * aspect
     labels: list[str] = []
+    all_shots = [s for g in groups for b in g.get("boards", []) for s in b["shots"]]
+    keys = shot_keys(list(dict.fromkeys(s.get("label", "Shot") for s in all_shots)))
+    # Two pictures must not write one thumbnail: `a/b.png` and `a-b.png`, two Greek names, one file in two frames.
+    drawn: dict[str, set] = {}
+    for s in all_shots:
+        drawn.setdefault(_stem(s["file"]), set()).add((s["file"], frame_aspect(s)))
     out_groups = []
     captions = False
     for g in groups:
@@ -599,7 +654,7 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> 
                 label = s.get("label", "Shot")
                 if label not in labels:
                     labels.append(label)
-                key = slug(label)
+                key = keys[label]
                 aspect = frame_aspect(s)
                 frame_w = height / aspect
                 if out.resolve() != base.resolve():
@@ -608,19 +663,21 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> 
                             dest = out / f
                             dest.parent.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(base / f, dest)
-                stem = re.sub(r"[^A-Za-z0-9._-]+", "-", str(Path(s["file"]).with_suffix("")))
+                stem = _stem(s["file"])
+                if len(drawn[stem]) > 1:
+                    stem += "-" + _mark(f"{s['file']} {aspect:.6f}")
                 paths, tw, th, cropped = thumbs(base / s["file"], out, stem, aspect, frame_w)
                 # Zoomed in past twice the drawn size, a shot that is all in its frame shows its own image:
                 # a slide or a desktop screen is read there, and a thumbnail blurs its text.
                 if not cropped and len(paths) == 2 and tw * 2 < s["width"] * _scale(base / s["file"], s["width"]):
-                    paths = paths + [s["file"]]
-                shot = {"label": label, "key": key, "file": s["file"], "width": s["width"], "height": s["height"],
+                    paths = paths + [_url(s["file"])]
+                shot = {"label": label, "key": key, "file": _url(s["file"]), "width": s["width"], "height": s["height"],
                         "thumbs": paths, "thumbW": tw, "thumbH": th, "cropped": cropped}
                 if s.get("viewport"):
                     shot["viewport"] = {"width": s["viewport"]["width"], "height": s["viewport"]["height"]}
                 for k in ("previous", "change", "diff", "marks"):
                     if s.get(k):
-                        shot[k] = s[k]
+                        shot[k] = _url(s[k]) if k == "previous" else s[k]
                 shots.append(shot)
             board = {"number": b["number"], "title": b.get("title", ""), "shots": shots}
             if b.get("id"):
@@ -636,7 +693,7 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> 
             if g.get(k):
                 grp[dk] = g[k]
         out_groups.append(grp)
-    data = {"title": m["title"], "id": m.get("id") or slug(m["title"]), "height": round(height, 2),
+    data = {"title": m["title"], "id": m.get("id") or canvas_id(m["title"]), "height": round(height, 2),
             "captionH": CAPTION_H if captions else 0, "labels": labels, "groups": out_groups}
     if m.get("nodes"):
         data["nodes"] = m["nodes"]
