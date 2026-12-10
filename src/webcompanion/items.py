@@ -39,6 +39,10 @@ def valid_anchor(anchor: str) -> bool:
         return False
     if "\x00" in anchor or "\n" in anchor:
         return False
+    try:
+        anchor.encode("utf-8")
+    except UnicodeEncodeError:
+        return False  # half a character (a lone surrogate) has no file name
     # Path traversal is defeated by quoting rather than by inspection, but an
     # anchor whose decoded form walks out of the directory is a client bug
     # worth rejecting loudly rather than silently storing under a mangled name.
@@ -56,6 +60,8 @@ def encode_anchor(anchor: str) -> str:
     enc = urllib.parse.quote(anchor, safe="")
     if len(enc) > _MAX_NAME:
         enc = "h_" + hashlib.sha256(anchor.encode("utf-8")).hexdigest()
+    if f"{enc}.json" == CHAIN_FILE:
+        enc = "%2E" + enc[1:]  # the version chain's own file name
     return enc
 
 
@@ -66,8 +72,14 @@ def _path_for(items_dir: Path, anchor: str) -> Path:
 def _validated_payload(anchor: str, body: dict) -> str:
     if not valid_anchor(anchor):
         raise ValueError(f"invalid anchor: {anchor!r}")
-    payload = json.dumps({"anchor": anchor, "body": body})
-    if len(payload.encode("utf-8")) > MAX_BODY_BYTES:
+    # allow_nan: NaN and Infinity are not JSON. A browser refuses the whole
+    # item list that holds one.
+    payload = json.dumps({"anchor": anchor, "body": body}, allow_nan=False)
+    # ASCII escapes make a Greek letter six bytes on disk; the limit is on
+    # the text as it was sent.
+    if len(payload) > MAX_BODY_BYTES and len(
+            json.dumps({"anchor": anchor, "body": body}, ensure_ascii=False)
+            .encode("utf-8", "surrogatepass")) > MAX_BODY_BYTES:
         raise ValueError("item body too large")
     return payload
 
@@ -136,8 +148,8 @@ def _unlink(items_dir: Path, anchor: str) -> bool:
 
 def load_one(items_dir: Path, anchor: str) -> dict | None:
     try:
-        raw = json.loads(_path_for(items_dir, anchor).read_text())
-    except (OSError, json.JSONDecodeError):
+        raw = json.loads(_path_for(items_dir, anchor).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return None
     return raw.get("body") if isinstance(raw, dict) else None
 
@@ -151,8 +163,8 @@ def load_all(items_dir: Path) -> dict[str, dict]:
         if p.suffix != ".json" or p.name == CHAIN_FILE:
             continue
         try:
-            raw = json.loads(p.read_text())
-        except (OSError, json.JSONDecodeError):
+            raw = json.loads(p.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
             continue
         if isinstance(raw, dict) and isinstance(raw.get("anchor"), str):
             out[raw["anchor"]] = raw.get("body")

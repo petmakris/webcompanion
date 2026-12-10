@@ -2,6 +2,8 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from webcompanion import uploads
 from webcompanion.uploads import handle, images_ok, UPLOAD_MAX_BYTES
 
@@ -164,3 +166,64 @@ def test_a_complete_upload_over_a_real_socket_still_succeeds(tmp_path):
     handler.send_response.assert_called_with(200)
     saved = list(tmp_path.glob("images/*.png"))
     assert len(saved) == 1 and saved[0].read_bytes() == png
+
+
+# ── the connection after a refused upload ─────────────────────────────────
+
+def _raw_upload(daemon, call, tmp_path, ctype, declared, body, half_close=False):
+    """Upload over a plain socket, then ask for /health on the same one.
+    Returns everything the daemon sent until it closed the connection."""
+    import socket
+
+    sid = call("POST", "/api/sessions", {"kind": "annotate", "cwd": str(tmp_path)})[1]["sid"]
+    host, port = daemon.url[len("http://"):].split(":")
+    with socket.create_connection((host, int(port)), timeout=5) as s:
+        s.sendall((f"POST /s/{sid}/api/upload HTTP/1.1\r\nHost: {host}\r\n"
+                   f"Content-Type: {ctype}\r\nContent-Length: {declared}\r\n\r\n").encode() + body)
+        if half_close:
+            s.shutdown(socket.SHUT_WR)
+        got = b""
+        while True:
+            try:
+                data = s.recv(65536)
+            except socket.timeout:
+                raise AssertionError(f"the connection was left open after {got!r}")
+            if not data:
+                return got.decode()
+            got += data
+
+
+@pytest.mark.parametrize("ctype,size,status", [
+    ("image/heic", 20_000, 415), ("image/png", UPLOAD_MAX_BYTES + 1, 413)])
+def test_a_refused_upload_does_not_leave_its_body_to_be_read_as_a_request(
+        daemon, call, tmp_path, ctype, size, status):
+    got = _raw_upload(daemon, call, tmp_path, ctype, size, (b"GET /health HTTP/1.1\r\n\r\n" * (size // 24 + 1))[:size])
+    assert got.startswith(f"HTTP/1.1 {status} "), got[:200]
+    assert got.count("HTTP/1.1 ") == 1, got
+
+
+def test_an_upload_that_times_out_closes_the_connection(daemon, call, tmp_path, monkeypatch):
+    monkeypatch.setattr(uploads, "UPLOAD_TIMEOUT_SECONDS", 0.2)
+    got = _raw_upload(daemon, call, tmp_path, "image/png", 5000, b"x")
+    assert got.startswith("HTTP/1.1 408 ") and "Connection: close" in got
+
+
+def test_an_upload_cut_off_half_way_is_not_saved(daemon, call, tmp_path):
+    got = _raw_upload(daemon, call, tmp_path, "image/png", 5000, b"\x89PNG half", half_close=True)
+    assert got.startswith("HTTP/1.1 400 "), got
+    assert not list((tmp_path / "ws").rglob("*.png"))
+
+
+def test_an_upload_that_cannot_be_saved_says_so(tmp_path):
+    (tmp_path / "images").write_text("a file where the folder goes")
+    h = make_handler({"Content-Type": "image/png", "Content-Length": "3"}, b"abc")
+    handle(h, {"state_dir": tmp_path})
+    h.send_response.assert_called_with(507)
+
+
+def test_an_image_path_that_cannot_be_checked_is_refused_not_an_error(tmp_path):
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "loop.png").symlink_to(images / "loop.png")
+    for name in ("loop.png", "x" * 5000 + ".png"):
+        assert images_ok([{"path": str(images / name)}], tmp_path) is False

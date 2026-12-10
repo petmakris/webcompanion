@@ -239,3 +239,65 @@ def test_an_ack_written_before_the_stream_opened_is_not_replayed(daemon, call):
 
     acked = [n for n, _ in frames if n == "event-acked"]
     assert not acked, f"a pre-existing ack was replayed {len(acked)} times"
+
+
+def test_a_change_made_while_the_opening_snapshot_is_read_is_reported(daemon, call, monkeypatch):
+    """The change counter was read after the snapshot, so a write that landed
+    between the two was counted as seen and never reached the page."""
+    from webcompanion import items, paths as paths_mod
+
+    sid = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p", "title": "T"})[1]["sid"]
+    call("PUT", f"/s/{sid}/items/b-1", {"t": "a"})
+    items_dir = paths_mod.make_session_dirs(daemon.cfg, "annotate", sid)["items_dir"]
+    real, done = items.versions_of, []
+
+    def write_lands_in_between(d):
+        out = real(d)
+        if not done:
+            done.append(True)
+            items.put(items_dir, "b-1", {"t": "CHANGED"})
+            daemon.registry.note_change(sid)
+        return out
+
+    monkeypatch.setattr(items, "versions_of", write_lands_in_between)
+    frames = _read_frames(f"{daemon.url}/s/{sid}/stream", 3, timeout=4)
+    assert frames[-1] == ("item-changed", {"anchor": "b-1", "version": 2})
+
+
+def test_the_connection_closes_after_session_ended(daemon, call):
+    """The contract's promise. A client that reads to the end (the IDE's)
+    otherwise waits for ever, and the daemon keeps a thread for it."""
+    sid = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p", "title": "T"})[1]["sid"]
+    call("POST", f"/s/{sid}/api/finish")
+    frames = _read_frames(f"{daemon.url}/s/{sid}/stream", 99, timeout=4)
+    assert frames[-1][0] == "session-ended"
+
+
+def test_an_ack_just_before_the_end_is_reported_before_session_ended(tmp_path):
+    from types import SimpleNamespace
+
+    from webcompanion import registry
+    from webcompanion.commands.ack import write_ack
+
+    dirs = {k: tmp_path / k for k in ("state_dir", "items_dir", "threads_dir", "consumed_dir")}
+    reg = registry.Registry(tmp_path / "reg")
+    wrote = []
+
+    class Out:
+        def write(self, data):
+            wrote.append(data.decode())
+            if "connected" in wrote[-1]:  # answered, and the session ended at once
+                write_ack(dirs["consumed_dir"], "e1")
+
+        def flush(self):
+            pass
+
+    import socket
+    a, b = socket.socketpair()
+    nothing = lambda *args: None
+    handler = SimpleNamespace(wfile=Out(), connection=a, send_response=nothing,
+                              send_header=nothing, end_headers=nothing)
+    with a, b:
+        stream.serve(handler, "s", dirs, registry=reg, is_terminal=lambda d: True)
+    assert [w.split("\n")[0] for w in wrote] == [
+        "event: connected", "event: event-acked", "event: session-ended"]

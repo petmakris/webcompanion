@@ -320,3 +320,10 @@ def test_token_comparison_uses_compare_digest_not_equality():
     assert "secrets.compare_digest(" in source
     assert "presented == token" not in source
 
+
+def test_a_token_that_is_not_ascii_is_refused_not_crashed():
+    h = FakeHandler("10.0.0.5")
+    h.headers[gate.WRITE_TOKEN_HEADER] = "s\xe9cret"
+    assert gate.is_owner(h, token="secret") is False
+    h.headers[gate.WRITE_TOKEN_HEADER] = "secret"
+    assert gate.is_owner(h, token="s\xe9cret") is False

@@ -58,7 +58,7 @@ def read_env_file(path: Path) -> dict[str, str]:
     one pair of surrounding quotes are allowed; anything else is skipped."""
     out: dict[str, str] = {}
     try:
-        text = Path(path).read_text()
+        text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return out
     for line in text.splitlines():
@@ -87,7 +87,7 @@ def load(state_root: Path) -> SpeechConfig:
 def resolve_claude(cfg: SpeechConfig) -> str | None:
     """CLAUDE_BIN, then ~/.local/bin/claude, then PATH. launchd's PATH does
     not include ~/.local/bin, which is where the installer puts claude."""
-    for c in (cfg.claude_bin,
+    for c in (os.path.expanduser(cfg.claude_bin or ""),
               str(Path.home() / ".local" / "bin" / "claude"),
               shutil.which("claude")):
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
@@ -256,6 +256,26 @@ def _key_lock(key: str):
 _RUN_SLOTS = threading.BoundedSemaphore(2)
 
 
+def _whole_text(value) -> str:
+    """Text that can be encoded. A browser that cuts a string in the middle
+    of an emoji sends half of it, which no UTF-8 file or hash takes."""
+    return value.encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else ""
+
+
+def _kill(proc) -> None:
+    """Kill claude and its children, and let go of its pipes. A child that
+    left the group keeps them open, so reading them to the end may hang."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            pipe.close()
+
+
 def write_script(cfg: SpeechConfig, cache_dir: Path, selection, context="",
                  glossary=None, page_title="") -> dict:
     if not isinstance(selection, str) or not selection.strip():
@@ -266,9 +286,12 @@ def write_script(cfg: SpeechConfig, cache_dir: Path, selection, context="",
         glossary = []
     if not isinstance(glossary, list):
         raise SpeechError(400, "glossary must be a list")
-    context = context[:MAX_CONTEXT] if isinstance(context, str) else ""
-    page_title = page_title if isinstance(page_title, str) else ""
-    glossary = glossary[:MAX_GLOSSARY]
+    selection = _whole_text(selection)
+    context = _whole_text(context)[:MAX_CONTEXT]
+    page_title = _whole_text(page_title)
+    glossary = [{k: _whole_text(v) if isinstance(v, str) else v for k, v in g.items()
+                 if k in ("term", "definition", "role")}
+                for g in glossary[:MAX_GLOSSARY] if isinstance(g, dict)]
 
     cache_dir = Path(cache_dir)
     key = cache_key(selection, context, glossary, page_title)
@@ -314,20 +337,11 @@ def _run_claude(argv, prompt, cache_dir, hit, selection) -> dict:
     try:
         stdout, stderr = proc.communicate(input=prompt, timeout=SCRIPT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        # claude may have children; kill the whole process group, not just it.
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.communicate()
+        _kill(proc)
         raise SpeechError(504, f"writing the explanation took longer than "
                                f"{SCRIPT_TIMEOUT_S} s") from None
     except BaseException:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        proc.communicate()
+        _kill(proc)
         raise
 
     try:
@@ -348,7 +362,7 @@ def _run_claude(argv, prompt, cache_dir, hit, selection) -> dict:
         raise SpeechError(502, "claude returned no explanation")
     try:  # the cache is best-effort: a full disk must not lose the pieces
         cache_dir.mkdir(parents=True, exist_ok=True)
-        write_text_atomic(hit, json.dumps({"pieces": pieces}, ensure_ascii=False))
+        write_text_atomic(hit, json.dumps({"pieces": pieces}))
         _sweep_cache(cache_dir)
     except OSError:
         pass

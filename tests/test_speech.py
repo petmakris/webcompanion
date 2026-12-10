@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json as _json
 import os
+import shutil
 import stat
 import threading
 import time
@@ -412,3 +413,50 @@ def test_only_two_claude_runs_at_once_and_the_third_is_a_503(tmp_path):
     # The slot is released: a later request runs.
     speech.write_script(cfg, tmp_path / "c", SELECTION + " later")
     assert _runs(tmp_path) == 3
+
+
+@pytest.mark.parametrize("data", [b"\xef\xbb\xbfAZURE_SPEECH_KEY=k\n",
+                                  b"# caf\xe9\nAZURE_SPEECH_KEY=k\n"])
+def test_an_env_file_that_is_not_plain_utf8_is_still_read(tmp_path, data):
+    (tmp_path / speech.ENV_FILE).write_bytes(data)
+    assert speech.load(tmp_path).key == "k"
+
+
+def test_claude_bin_may_start_with_a_tilde(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    exe = _exe(tmp_path / "my-claude")
+    monkeypatch.setattr(speech.shutil, "which", lambda name: None)
+    assert speech.resolve_claude(speech.SpeechConfig("k", "r", "~/my-claude")) == str(exe)
+
+
+def test_half_an_emoji_does_not_break_the_script(tmp_path):
+    """A page that cuts its context at 4,000 characters can cut an emoji."""
+    envelope = {"is_error": False, "structured_output": {
+        "pieces": [{"say": "It \ud83d says hello.", "src": "hello"}]}}
+    cfg = _fake_claude(tmp_path, envelope)
+    out = speech.write_script(cfg, tmp_path / "c", "hello \ud83d", "ctx \ud83d",
+                              [{"term": "T\ud83d", "definition": "d"}], "t\ud83d")
+    assert len(out["pieces"]) == 1
+    assert speech.write_script(cfg, tmp_path / "c", "hello \ud83d", "ctx \ud83d",
+                               [{"term": "T\ud83d", "definition": "d"}],
+                               "t\ud83d")["cached"] is True
+
+
+@pytest.mark.skipif(shutil.which("setsid") is None, reason="needs setsid")
+def test_a_child_that_outlives_claude_does_not_hold_the_request(tmp_path, monkeypatch):
+    """A child in a session of its own is not killed with claude's group and
+    keeps the pipe open: the read after the kill waited for it."""
+    monkeypatch.setattr(speech, "SCRIPT_TIMEOUT_S", 0.5)
+    exe = _exe(tmp_path / "fake-claude", "#!/bin/sh\n"
+               f'setsid sleep 12 &\necho $! > "{tmp_path}/child.pid"\n')
+    t0 = time.time()
+    try:
+        with pytest.raises(speech.SpeechError) as e:
+            speech.write_script(speech.SpeechConfig("k", "r", str(exe)), tmp_path / "c", SELECTION)
+        assert e.value.status == 504
+        assert time.time() - t0 < 6
+    finally:
+        try:
+            os.kill(int((tmp_path / "child.pid").read_text()), 9)
+        except ProcessLookupError:
+            pass

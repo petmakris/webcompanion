@@ -52,6 +52,11 @@ class Registry:
         self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
         self._counters: dict[str, int] = {}
+        # What `persist()` needs to tell a removed row from a new one: the
+        # rows this process has seen in sessions.json, and the ones it
+        # dropped itself.
+        self._seen_on_disk: set[str] = set()
+        self._dropped: set[str] = set()
 
     # ── files ────────────────────────────────────────────────────────────
     @property
@@ -71,6 +76,18 @@ class Registry:
         s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
         return s[:40].strip("-")
 
+    def _free_slug(self, kind: str, base: str) -> str:
+        """`base`, or the first `base-N` free in `kind`. The caller holds the lock."""
+        taken = {
+            m.get("slug") for m in self._meta.values()
+            if m.get("kind") == kind and m.get("slug")
+        }
+        slug, n = base, 2
+        while slug in taken:
+            slug = f"{base}-{n}"
+            n += 1
+        return slug
+
     def create(self, kind: str, sid: str, dirs: dict, meta_base: dict,
                cwd: str, explicit_slug: str = "") -> str:
         """Pick a free slug within `kind` and register dirs + meta atomically.
@@ -86,16 +103,8 @@ class Registry:
             or "session"
         )
         with self._lock:
-            taken = {
-                m.get("slug") for m in self._meta.values()
-                if m.get("kind") == kind and m.get("slug")
-            }
-            slug = base
-            if slug in taken:
-                n = 2
-                while f"{base}-{n}" in taken:
-                    n += 1
-                slug = f"{base}-{n}"
+            slug = self._free_slug(kind, base)
+            self._dropped.discard(sid)
             self._sessions[sid] = {**dirs, "_sid": sid, "_cwd": str(cwd), "_kind": kind}
             self._meta[sid] = {**meta_base, "slug": slug, "kind": kind,
                                "cwd": str(cwd), "created_at": int(time.time())}
@@ -146,6 +155,7 @@ class Registry:
             self._sessions.pop(sid, None)
             self._meta.pop(sid, None)
             self._counters.pop(sid, None)
+            self._dropped.add(sid)
 
     def items(self) -> list[tuple[str, dict]]:
         with self._lock:
@@ -203,30 +213,40 @@ class Registry:
             fd.close()
 
     @staticmethod
-    def _dirs_live(dirs: dict) -> bool:
+    def _is_dir(path) -> bool:
+        """`Path.is_dir`, for a path out of a persisted row. One that cannot
+        be checked (a parent this process may not enter) counts as there:
+        is_dir raises for it on Python 3.9 to 3.13, which kept the daemon
+        from starting, and "cannot tell" must never drop a row."""
+        if not isinstance(path, (str, Path)):
+            return False
+        try:
+            return Path(path).is_dir()
+        except OSError:
+            return True
+
+    @classmethod
+    def _dirs_live(cls, dirs: dict) -> bool:
         """Every real directory this row names still exists on disk.
 
-        The same strictness `rehydrate` and `cleanup.prune_dead_rows` apply,
-        and it is what makes the merge in `persist()` safe: a row this
-        process deliberately unregistered was unregistered BECAUSE its
-        workspace is gone (`prune_dead_rows`) or was just deleted
-        (`expire`), so it fails this check and is not resurrected from disk,
-        while a row another process legitimately added is kept.
+        The same strictness `rehydrate` and `cleanup.prune_dead_rows` apply.
+        Every removal leaves a workspace gone or incomplete, so this is what
+        tells a removed row from one another process legitimately added.
         """
         real = [v for k, v in dirs.items() if not str(k).startswith("_")]
-        return bool(real) and all(Path(p).is_dir() for p in real)
+        return bool(real) and all(cls._is_dir(p) for p in real)
 
     def _read_file(self, path: Path) -> tuple[dict, str]:
         """(rows, status) for one persisted registry file."""
         try:
-            raw = path.read_text()
+            raw = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}, ABSENT
-        except OSError:
+        except (OSError, ValueError):  # ValueError: bytes that are not UTF-8
             return {}, UNREADABLE
         try:
             parsed = json.loads(raw)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return {}, UNREADABLE
         if not isinstance(parsed, dict):
             return {}, UNREADABLE
@@ -240,6 +260,11 @@ class Registry:
         added in the meantime (a `migrate --apply` run, most of all) is
         still live, and dropping it here deletes its workspace on the next
         startup sweep. So: take the file lock, re-read, union, write.
+
+        The union must not bring a removed row back. A row this process
+        unregistered is not re-adopted from disk, and a row that was on disk
+        before, is not any more, and whose workspace is gone, was removed by
+        another process: it leaves this process's memory too.
 
         Returns the path an UNREADABLE `sessions.json` was preserved to, or
         None. The caller (`Daemon.start`) records that path in the durable
@@ -266,10 +291,18 @@ class Registry:
                 # find, and only then write a fresh registry so the daemon
                 # can move on. Same rule `ensure_config()` applies to a
                 # config.json it cannot read (`install_service.ensure_config`).
-                preserved = self._preserve_unreadable()
+                preserved = self._preserve_unreadable(self.sessions_file)
             elif status == LOADED:
+                for sid in [s for s in snapshot
+                            if s in self._seen_on_disk and s not in on_disk
+                            and not self._dirs_live(snapshot[s])]:
+                    del snapshot[sid]
+                    meta_snapshot.pop(sid, None)
+                    self.unregister(sid)
+                with self._lock:
+                    dropped = set(self._dropped)
                 for sid, dirs in on_disk.items():
-                    if sid in snapshot or not VALID_SID_RE.match(str(sid)):
+                    if sid in snapshot or sid in dropped or not VALID_SID_RE.match(str(sid)):
                         continue
                     if not isinstance(dirs, dict) or not self._dirs_live(dirs):
                         continue
@@ -280,10 +313,14 @@ class Registry:
                 for sid in snapshot:
                     if sid not in meta_snapshot and isinstance(disk_meta.get(sid), dict):
                         meta_snapshot[sid] = disk_meta[sid]
+            elif meta_status == UNREADABLE:
+                # It holds every session's title and slug: keep the bytes.
+                self._preserve_unreadable(self.sessions_meta_file)
 
             write_text_atomic(self.sessions_file, json.dumps(snapshot, indent=2))
             write_text_atomic(self.sessions_meta_file,
                               json.dumps(meta_snapshot, indent=2))
+            self._seen_on_disk = set(snapshot)
             return preserved
 
     #: Where an unreadable `sessions.json` is renamed to. A FIXED name, so
@@ -291,11 +328,11 @@ class Registry:
     #: corruption happened.
     UNREADABLE_SUFFIX = ".unreadable"
 
-    def _preserve_unreadable(self) -> Path | None:
-        """Rename an unreadable `sessions.json` aside instead of clobbering
+    def _preserve_unreadable(self, path: Path) -> Path | None:
+        """Rename an unreadable registry file aside instead of clobbering
         it, and return where it went.
 
-        Renames to `sessions.json.unreadable` once. If that name is already
+        Renames to `<name>.unreadable` once. If that name is already
         taken -- a SECOND corruption after an earlier one was preserved and
         never cleaned up -- a timestamp is appended rather than overwriting
         the first copy: preserving a file only to destroy the previous
@@ -304,12 +341,11 @@ class Registry:
         Best-effort: failing to preserve it must not stop the daemon from
         writing a usable registry.
         """
-        dest = self.sessions_file.with_name(
-            self.sessions_file.name + self.UNREADABLE_SUFFIX)
+        dest = path.with_name(path.name + self.UNREADABLE_SUFFIX)
         if dest.exists():
             dest = dest.with_name(f"{dest.name}-{int(time.time())}")
         try:
-            os.replace(self.sessions_file, dest)
+            os.replace(path, dest)
         except OSError:
             return None
         return dest
@@ -335,22 +371,46 @@ class Registry:
         for sid, dirs in snapshot.items():
             if not VALID_SID_RE.match(sid) or not isinstance(dirs, dict):
                 continue
-            paths_map = {k: (v if k.startswith("_") else Path(v)) for k, v in dirs.items()}
-            real = [v for k, v in paths_map.items() if not k.startswith("_")]
-            if not real or not all(isinstance(p, Path) and p.is_dir() for p in real):
+            if not self._dirs_live(dirs):
                 continue
-            restored[sid] = paths_map
+            restored[sid] = {k: (v if k.startswith("_") else Path(v))
+                             for k, v in dirs.items()}
         with self._lock:
             self._sessions.update(restored)
-        msnap, mstatus = self._read_file(self.sessions_meta_file)
-        if mstatus == LOADED:
-            with self._lock:
-                live = set(self._sessions)
-                self._meta.update({
-                    sid: m for sid, m in msnap.items()
-                    if sid in live and isinstance(m, dict)
-                })
+            live = set(self._sessions)
+        self._seen_on_disk |= set(restored)
+
+        def read_meta() -> dict:
+            msnap, _ = self._read_file(self.sessions_meta_file)
+            return {sid: m for sid, m in msnap.items()
+                    if sid in live and isinstance(m, dict)}
+
+        meta = read_meta()
+        if any(sid not in meta for sid in restored):
+            # Perhaps only a writer caught between its two files: wait it out.
+            with self._cross_process_lock():
+                meta = read_meta()
+        with self._lock:
+            self._meta.update(meta)
+            for sid in sorted(restored):
+                if sid not in self._meta:
+                    self._rebuild_meta(sid, restored[sid])
         return LOADED
+
+    def _rebuild_meta(self, sid: str, dirs: dict) -> None:
+        """Give a row whose meta is lost its kind, cwd and a slug back. The
+        caller holds the lock.
+
+        A session with no kind cannot be found by slug or deleted, and
+        retention no longer knows to leave a persistent one alone.
+        """
+        kind = str(dirs.get("_kind") or "")
+        if not kind:
+            return
+        cwd = str(dirs.get("_cwd") or "")
+        self._meta[sid] = {
+            "title": "", "kind": kind, "cwd": cwd, "created_at": int(time.time()),
+            "slug": self._free_slug(kind, self._slugify(Path(cwd).name) or "session")}
 
     # ── change notification ──────────────────────────────────────────────
     def version(self, sid: str) -> int:

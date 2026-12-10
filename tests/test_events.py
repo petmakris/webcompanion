@@ -50,3 +50,10 @@ def test_append_atomic_write(tmp_path):
     # No leftover .tmp files
     assert not list(events_dir.glob("*.tmp"))
     assert (events_dir / f"{eid}.json").exists()
+
+
+def test_a_clock_set_back_does_not_reorder_the_queue(tmp_path, monkeypatch):
+    ticks = iter([2_000_000_000, 1_000_000_000, 1_000_000_001])
+    monkeypatch.setattr("webcompanion.events.time.time_ns", lambda: next(ticks))
+    ids = [append(tmp_path, {"i": i}) for i in range(3)]
+    assert ids == sorted(ids) and len(set(ids)) == 3

@@ -20,6 +20,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import os
 from pathlib import Path
 
 from webcompanion.atomic import write_text_atomic
@@ -59,14 +60,67 @@ def _anchor_lock(threads_dir: Path, anchor: str):
         fd.close()
 
 
-def load(threads_dir: Path, anchor: str) -> dict:
-    p = _path_for(threads_dir, anchor)
-    if not p.exists():
-        return {"anchor": anchor, "version": 0, "messages": []}
+def _parsed(path: Path) -> dict | None:
+    """The thread in a file, or None when the file does not hold one. OSError
+    is the caller's: a file that cannot be read now is not an empty thread."""
     try:
-        return json.loads(p.read_text())
-    except (json.JSONDecodeError, OSError):
-        return {"anchor": anchor, "version": 0, "messages": []}
+        t = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(t, dict) or not isinstance(t.get("anchor"), str):
+        return None
+    messages, version = t.get("messages"), t.get("version", 0)
+    if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+        return None
+    if not isinstance(version, int):
+        return None
+    return t
+
+
+def _empty(anchor: str) -> dict:
+    return {"anchor": anchor, "version": 0, "messages": []}
+
+
+def load(threads_dir: Path, anchor: str) -> dict:
+    try:
+        return _parsed(_path_for(threads_dir, anchor)) or _empty(anchor)
+    except OSError:
+        return _empty(anchor)
+
+
+def _load_to_change(threads_dir: Path, anchor: str) -> dict:
+    """The thread about to be written back; the caller holds its lock.
+
+    `load` answers "no messages" for any failure, and saving that answer
+    would wipe the conversation. Here a file that cannot be read raises, and
+    one that holds no thread is moved aside before a new one takes its place.
+    """
+    p = _path_for(threads_dir, anchor)
+    try:
+        t = _parsed(p)
+    except FileNotFoundError:
+        return _empty(anchor)
+    if t is None:
+        os.replace(p, p.with_name(f"{p.name}.unreadable"))
+        return _empty(anchor)
+    return t
+
+
+def _floor_path(threads_dir: Path, anchor: str) -> Path:
+    """Where the version of a deleted thread is kept, beside the lock files."""
+    threads_dir = Path(threads_dir)
+    return (threads_dir.parent / ".locks"
+            / f"{threads_dir.name}--{encode_anchor(anchor)}.version")
+
+
+def _floor(threads_dir: Path, anchor: str) -> int:
+    """The last version a deleted thread on this anchor had, or 0. A new
+    thread goes on from it: starting at 1 again gives new comments a number
+    a page has already seen, and the page never fetches them."""
+    try:
+        return int(_floor_path(threads_dir, anchor).read_text())
+    except (OSError, ValueError):
+        return 0
 
 
 def save_atomic(threads_dir: Path, thread: dict) -> None:
@@ -80,14 +134,14 @@ def append_message(threads_dir: Path, anchor: str, msg: dict, title: str | None 
     (last-write-wins) — the agent's short headline shown in the IDE panel.
     """
     with _anchor_lock(threads_dir, anchor):
-        t = load(threads_dir, anchor)
+        t = _load_to_change(threads_dir, anchor)
         seid = msg.get("source_event_id")
         if seid is not None:
             for existing in t["messages"]:
                 if existing.get("source_event_id") == seid:
                     return False
         t["messages"].append(msg)
-        t["version"] = int(t.get("version", 0)) + 1
+        t["version"] = max(t.get("version", 0), _floor(threads_dir, anchor)) + 1
         if title:
             t["title"] = title
         save_atomic(threads_dir, t)
@@ -103,7 +157,7 @@ def set_anchor_text_if_absent(threads_dir: Path, anchor: str, text: str) -> None
     if not text:
         return
     with _anchor_lock(threads_dir, anchor):
-        t = load(threads_dir, anchor)
+        t = _load_to_change(threads_dir, anchor)
         if t.get("anchor_text"):
             return
         t["anchor_text"] = text
@@ -113,29 +167,18 @@ def set_anchor_text_if_absent(threads_dir: Path, anchor: str, text: str) -> None
 def delete(threads_dir: Path, anchor: str) -> bool:
     """Remove the thread file for `anchor`.  Returns True if a file was removed."""
     with _anchor_lock(threads_dir, anchor):
-        p = _path_for(threads_dir, anchor)
+        version = max(load(threads_dir, anchor)["version"], _floor(threads_dir, anchor))
         try:
-            p.unlink()
-            return True
+            _path_for(threads_dir, anchor).unlink()
         except FileNotFoundError:
             return False
+        if version:
+            write_text_atomic(_floor_path(threads_dir, anchor), str(version))
+        return True
 
 
 def list_versions(threads_dir: Path) -> dict[str, int]:
-    threads_dir = Path(threads_dir)
-    if not threads_dir.is_dir():
-        return {}
-    out: dict[str, int] = {}
-    for p in threads_dir.iterdir():
-        if p.suffix == ".json":
-            try:
-                t = json.loads(p.read_text())
-            except (json.JSONDecodeError, OSError):
-                continue
-            anchor = t.get("anchor")
-            if isinstance(anchor, str):
-                out[anchor] = int(t.get("version", 0))
-    return out
+    return {anchor: t.get("version", 0) for anchor, t in snapshot(threads_dir).items()}
 
 
 def snapshot(threads_dir: Path) -> dict[str, dict]:
@@ -154,9 +197,9 @@ def snapshot(threads_dir: Path) -> dict[str, dict]:
         if p.suffix != ".json":
             continue
         try:
-            t = json.loads(p.read_text())
-        except (json.JSONDecodeError, OSError):
+            t = _parsed(p)
+        except OSError:
             continue
-        if isinstance(t, dict) and isinstance(t.get("anchor"), str):
+        if t is not None:
             out[t["anchor"]] = t
     return out

@@ -271,29 +271,100 @@ def test_persist_keeps_rows_another_process_added(tmp_path):
     assert meta[b]["title"] == "B"
 
 
+_WRITER = """
+import sys, time
+from pathlib import Path
+from webcompanion import paths, registry
+from webcompanion.config import Config
+
+state, ws, sid, go = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+write = registry.write_text_atomic
+
+def slow_write(path, text):  # a wide gap between the read and the write
+    time.sleep(0.05)
+    write(path, text)
+
+registry.write_text_atomic = slow_write
+reg = registry.Registry(state)
+reg.create("annotate", sid, paths.make_session_dirs(Config(workspace_root=ws), "annotate", sid),
+           {"title": sid}, "/proj")
+print("ready", flush=True)
+while not go.exists():
+    time.sleep(0.005)
+reg.persist()
+"""
+
+
 def test_persist_serialises_concurrent_writers(tmp_path):
     """The flock is the point: without it, interleaved read-modify-write
-    loses rows even when each writer merges."""
-    import threading
+    loses rows even when each writer merges. Real processes, because it is
+    processes the flock keeps apart."""
+    import subprocess
+    import sys
+
+    state, go = tmp_path / "state", tmp_path / "go"
+    sids = [f"250101-1200{i:02d}-{i:016x}" for i in range(6)]
+    procs = [subprocess.Popen([sys.executable, "-c", _WRITER, str(state),
+                               str(tmp_path / "ws"), sid, str(go)],
+                              stdout=subprocess.PIPE, text=True) for sid in sids]
+    try:
+        for p in procs:
+            assert p.stdout.readline() == "ready\n"
+        go.touch()
+        for p in procs:
+            assert p.wait(timeout=30) == 0
+    finally:
+        for p in procs:
+            p.kill()
+            p.stdout.close()
+            p.wait()
+
+    assert set(json.loads((state / "sessions.json").read_text())) == set(sids)
+
+
+def test_persist_does_not_bring_back_a_row_another_process_removed(tmp_path):
+    import shutil
 
     cfg = Config(workspace_root=tmp_path / "ws")
     state = tmp_path / "state"
-    sids = [f"250101-1200{i:02d}-{i:016x}" for i in range(12)]
+    first = Registry(state)
+    gone, slug = _mk(first, cfg, "annotate", "Gone")
+    kept, _ = _mk(first, cfg, "annotate", "Kept")
+    first.persist()
+    second = Registry(state)
+    second.rehydrate()
 
-    def writer(sid):
-        reg = Registry(state)
-        reg.rehydrate()
-        reg.create("annotate", sid, paths.make_session_dirs(cfg, "annotate", sid),
-                   {"title": sid}, str(tmp_path))
+    shutil.rmtree(paths.base_of(second.lookup(gone)))
+    second.unregister(gone)
+    second.persist()
+    first.persist()
+
+    assert set(json.loads((state / "sessions.json").read_text())) == {kept}
+    assert set(json.loads((state / "sessions_meta.json").read_text())) == {kept}
+    assert first.resolve(slug, kind="annotate") is None
+
+
+def test_persist_keeps_its_rows_when_the_file_itself_is_gone(tmp_path):
+    cfg = Config(workspace_root=tmp_path / "ws")
+    reg = Registry(tmp_path / "state")
+    sid, _ = _mk(reg, cfg, "annotate", "Kept")
+    reg.persist()
+    for text in (None, "{}"):
+        reg.sessions_file.unlink() if text is None else reg.sessions_file.write_text(text)
         reg.persist()
+        assert set(json.loads(reg.sessions_file.read_text())) == {sid}
 
-    threads_ = [threading.Thread(target=writer, args=(s,)) for s in sids]
-    for t in threads_:
-        t.start()
-    for t in threads_:
-        t.join()
 
-    assert set(json.loads((state / "sessions.json").read_text())) == set(sids)
+def test_an_unregistered_row_does_not_come_back_when_its_files_could_not_be_deleted(tmp_path):
+    """`forget` ignores a delete that fails, so the workspace can still be
+    whole when the row goes; the union then wrote the row straight back."""
+    cfg = Config(workspace_root=tmp_path / "ws")
+    reg = Registry(tmp_path / "state")
+    sid, _ = _mk(reg, cfg, "annotate", "Forgotten")
+    reg.persist()
+    reg.unregister(sid)
+    reg.persist()
+    assert json.loads(reg.sessions_file.read_text()) == {}
 
 
 # ── rehydrate reports what it found ──────────────────────────────────────
@@ -329,3 +400,65 @@ def test_persist_preserves_an_unreadable_sessions_file(tmp_path):
     assert len(saved) == 1
     assert saved[0].read_text() == '{"250101-120000-aaaa'
     assert json.loads((state / "sessions.json").read_text()) == {}
+
+
+def test_a_registry_that_is_not_utf8_is_unreadable_not_a_crash(tmp_path):
+    """A UnicodeDecodeError here escaped `Daemon.start()`, so the service
+    restarted forever and nothing was preserved."""
+    from webcompanion import registry as regmod
+
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "sessions.json").write_bytes(b'{"a": "\xff\xfe"}')
+    (state / "sessions_meta.json").write_bytes(b"\xff")
+    reg = Registry(state)
+    assert reg.rehydrate() == regmod.UNREADABLE
+    assert reg.persist() == state / "sessions.json.unreadable"
+    assert (state / "sessions_meta.json.unreadable").read_bytes() == b"\xff"
+
+
+def test_a_row_with_a_path_that_is_not_text_is_skipped(tmp_path):
+    cfg = Config(workspace_root=tmp_path / "ws")
+    reg = Registry(tmp_path / "state")
+    sid, _ = _mk(reg, cfg, "annotate", "Good")
+    reg.persist()
+    rows = json.loads(reg.sessions_file.read_text())
+    rows["250101-120000-aaaaaaaaaaaaaaaa"] = {"state_dir": None, "items_dir": 3}
+    reg.sessions_file.write_text(json.dumps(rows))
+    fresh = Registry(tmp_path / "state")
+    fresh.rehydrate()
+    assert [s for s, _ in fresh.items()] == [sid]
+
+
+def test_a_workspace_that_cannot_be_checked_keeps_its_row(tmp_path, monkeypatch):
+    """`Path.is_dir` raises PermissionError on Python 3.9 to 3.13, which
+    stopped the daemon from starting."""
+    cfg = Config(workspace_root=tmp_path / "ws")
+    reg = Registry(tmp_path / "state")
+    sid, _ = _mk(reg, cfg, "annotate", "Locked")
+    reg.persist()
+
+    def denied(self):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "is_dir", denied)
+    fresh = Registry(tmp_path / "state")
+    fresh.rehydrate()
+    assert fresh.lookup(sid) is not None
+
+
+def test_a_session_whose_meta_is_lost_keeps_its_kind_and_gets_a_slug(tmp_path):
+    """A crash between the two registry files, or a damaged second one, left
+    rows with no kind: no slug to open them by, a 409 on delete, and
+    retention free to delete a journey."""
+    cfg = Config(workspace_root=tmp_path / "ws")
+    reg = Registry(tmp_path / "state")
+    a, _ = _mk(reg, cfg, "journey", "One", cwd="/x/my-app")
+    b, _ = _mk(reg, cfg, "journey", "Two", cwd="/x/my-app")
+    reg.persist()
+    reg.sessions_meta_file.write_text("{half")
+    fresh = Registry(tmp_path / "state")
+    fresh.rehydrate()
+    assert [fresh.get_meta(s)["kind"] for s in (a, b)] == ["journey", "journey"]
+    assert {fresh.resolve("my-app"), fresh.resolve("my-app-2")} == {a, b}
+    assert fresh.get_meta(a)["cwd"] == "/x/my-app"
