@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- `webcompanion.__version__` now says the release it is in (1.2.0 shipped saying 1.1.0), and a test holds it to `pyproject.toml`.
+
 ## 1.2.0
 
 - Shared code that several Claude Code skills used to reach for in each other's folders now ships in the
