@@ -244,7 +244,7 @@ def _resolved_service_python() -> tuple[Path, tuple[int, ...]] | None:
 
 def _health() -> dict | None:
     cfg = cfgmod.load()
-    client = Client(f"http://{cfg.bind}:{cfg.port}", cfg.token)
+    client = Client(cfgmod.daemon_url(cfg.bind, cfg.port), cfg.token)
     try:
         return client.health()
     except REPORTABLE:

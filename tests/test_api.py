@@ -316,8 +316,9 @@ def test_a_config_that_is_no_object_is_invalid(tmp_path, monkeypatch):
 def test_a_call_goes_to_the_address_the_daemon_is_bound_to():
     for bind, url in (("127.0.0.1", "http://127.0.0.1:9"), ("0.0.0.0", "http://127.0.0.1:9"),
                       ("", "http://127.0.0.1:9"), ("192.0.2.5", "http://192.0.2.5:9"),
-                      ("::1", "http://[::1]:9")):
+                      ("::1", "http://[::1]:9"), ("::", "http://[::1]:9")):
         assert wc._base_url({"port": 9, "bind": bind}) == url
+        assert wc._config.daemon_url(bind, 9) == url
     assert wc._base_url({"port": 9}) == "http://127.0.0.1:9"
 
 

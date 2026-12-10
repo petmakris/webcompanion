@@ -53,6 +53,12 @@ class Config:
     tailscale_owner_login: str | None = None
 
 
+def daemon_url(bind: str, port: int) -> str:
+    """Where a client on this machine reaches a daemon bound to `bind`."""
+    host = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(bind, bind)
+    return f"http://[{host}]:{port}" if ":" in host else f"http://{host}:{port}"
+
+
 def config_path() -> Path:
     return Path(os.path.expanduser("~/.claude/webcompanion/config.json"))
 

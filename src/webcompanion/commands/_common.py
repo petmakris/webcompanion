@@ -33,7 +33,7 @@ def warn_on_build_skew(health: dict) -> None:
 
 def client_from_config() -> Client:
     cfg = cfgmod.load()
-    return Client(f"http://{cfg.bind}:{cfg.port}", cfg.token)
+    return Client(cfgmod.daemon_url(cfg.bind, cfg.port), cfg.token)
 
 
 def report(exc) -> int:

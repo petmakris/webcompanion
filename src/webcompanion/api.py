@@ -94,12 +94,7 @@ def load_config() -> dict:
 
 
 def _base_url(cfg: dict) -> str:
-    host = cfg.get("bind") or ""
-    if host in ("", "0.0.0.0", "::"):
-        host = "127.0.0.1"
-    elif ":" in host:
-        host = "[%s]" % host
-    return "http://%s:%d" % (host, int(cfg["port"]))
+    return _config.daemon_url(cfg.get("bind") or "", int(cfg["port"]))
 
 
 def _sid(sid: str) -> str:

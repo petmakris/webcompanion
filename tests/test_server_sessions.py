@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import socket
 import threading
 from pathlib import Path
+
+import pytest
 
 from webcompanion import CONTRACT, __version__
 from webcompanion import cleanup
@@ -522,5 +525,21 @@ def test_the_daemon_boots_when_the_registry_cannot_be_written(tmp_path, monkeypa
         assert raw_call(d, "GET", "/health")[0] == 200
         marker = json.loads((tmp_path / "state" / "startup_sweep_failed.json").read_text())
         assert "No space left" in marker["error"]
+    finally:
+        d.stop()
+
+
+def test_the_daemon_listens_on_ipv6_loopback(tmp_path):
+    try:
+        with socket.socket(socket.AF_INET6) as s:
+            s.bind(("::1", 0))
+    except OSError:
+        pytest.skip("no IPv6 loopback on this machine")
+    d = Daemon(Config(port=0, token=mint_token(), bind="::1", workspace_root=tmp_path / "ws"),
+               state_root=tmp_path / "state")
+    d.start()
+    try:
+        assert d.url.startswith("http://[::1]:")
+        assert raw_call(d, "POST", "/api/sessions", {"kind": "deck", "cwd": "/p"})[0] == 201
     finally:
         d.stop()

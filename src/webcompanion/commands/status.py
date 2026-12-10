@@ -15,7 +15,7 @@ def run(argv: list[str]) -> int:
     print(f"config: {cfgmod.config_path()}")
     print(f"port: {cfg.port} (bind {cfg.bind})")
 
-    client = Client(f"http://{cfg.bind}:{cfg.port}", cfg.token)
+    client = Client(cfgmod.daemon_url(cfg.bind, cfg.port), cfg.token)
     try:
         health = client.health()
     except ContractMismatch as e:
