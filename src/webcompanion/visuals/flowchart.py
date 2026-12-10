@@ -21,7 +21,7 @@ from collections import deque
 from html import escape as _esc
 from typing import Any
 
-from . import flavours, views
+from . import flavours, label_check, views
 from .elk_layout import layout
 from .flowchart_layout import SIDE_GUTTER
 from . import text_metrics
@@ -65,8 +65,15 @@ class ValidationError(ValueError):
     """Raised when a flowchart spec violates a structural rule."""
 
 
+_SHAPE = {
+    "nodes": [dict.fromkeys(("id", "label", "ref", "method", "sub", "role"), str)],
+    "edges": [dict.fromkeys(("from", "to", "label"), str)],
+}
+
+
 def validate(spec: dict[str, Any]) -> None:
     """Raise ValidationError if the spec is malformed; otherwise return None."""
+    label_check.check_types(spec, _SHAPE, "flowchart", ValidationError)
     nodes = spec.get("nodes") or []
     edges = spec.get("edges") or []
 
@@ -249,6 +256,12 @@ def _overlaps(a: tuple[float, float, float, float],
                 or a[3] + pad <= b[1] or b[3] + pad <= a[1])
 
 
+def _spans(points, pad: float) -> tuple[float, float, float, float]:
+    """The box round some points, `pad` larger on every side."""
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return (min(xs) - pad, min(ys) - pad, max(xs) + pad, max(ys) + pad)
+
+
 def _bezier(p0, p1, p2, p3, n: int = 24) -> list[tuple[float, float]]:
     pts = []
     for i in range(n + 1):
@@ -370,6 +383,9 @@ def _segments_intersect(p1: tuple[float, float], p2: tuple[float, float],
 def _segment_hits_rect(p0: tuple[float, float], p1: tuple[float, float],
                        rect: tuple[float, float, float, float]) -> bool:
     x0, y0, x1, y1 = rect
+    if ((p0[0] < x0 and p1[0] < x0) or (p0[0] > x1 and p1[0] > x1)
+            or (p0[1] < y0 and p1[1] < y0) or (p0[1] > y1 and p1[1] > y1)):
+        return False  # wholly to one side: most segments, so the cheap test comes first
     if (x0 <= p0[0] <= x1 and y0 <= p0[1] <= y1) or (x0 <= p1[0] <= x1 and y0 <= p1[1] <= y1):
         return True
     corners = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
@@ -499,6 +515,15 @@ def _draw(spec: dict[str, Any], block_id: str, positions: dict[str, Any],
     """
     nodes = spec["nodes"]
     edges = spec.get("edges") or []
+    # A chip wider than the whole drawing (a long label in a narrow column) would be cut off at its edge: the canvas
+    # grows to hold it, the drawing in the middle.
+    need = max((text_px(e["label"], "edge-label") for e in edges if e.get("label")), default=0.0) \
+        + 2 * (LABEL_PAD_X + LABEL_CLEAR)
+    if need > canvas_w:
+        dx = (need - canvas_w) / 2
+        positions = {i: {**p, "cx": p["cx"] + dx} for i, p in positions.items()}
+        routes = {i: [(x + dx, y) for x, y in pts] for i, pts in routes.items()}
+        canvas_w = need
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" '
         f'viewBox="0 0 {canvas_w:.0f} {canvas_h:.0f}" '
@@ -534,11 +559,19 @@ def _draw(spec: dict[str, Any], block_id: str, positions: dict[str, Any],
         [(s[j], s[j + 1]) for j in range(len(s) - 1)] for s in edge_samples
     ]
 
+    edge_spans = [_spans(s, 1.0) for s in edge_samples]
+
     for i, e in enumerate(edges):
         label = e.get("label", "")
         if not label:
             continue
-        other_segments = [seg for j, segs in enumerate(edge_segments) if j != i for seg in segs]
+        # Only the segments a chip on this edge could reach: a chip lies within its own width of its edge, and
+        # trying every candidate spot against every segment of a few hundred edges took minutes.
+        reach = text_px(label, "edge-label") + 2 * LABEL_PAD_X + 40
+        near = _spans(edge_samples[i], reach)
+        other_segments = [seg for j, segs in enumerate(edge_segments)
+                          if j != i and _overlaps(near, edge_spans[j])
+                          for seg in segs if _overlaps(near, _spans(seg, 1.0))]
         rect = _place_label(label, edge_samples[i], obstacles, canvas_w, canvas_h, other_segments)
         obstacles.append(rect)  # later labels avoid the ones already placed
         labels.append(_label_svg(label, rect, ekeys[i] if keyed else ""))
