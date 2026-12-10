@@ -14,6 +14,8 @@ STATIC = Path(__file__).resolve().parent / "static"
 
 def static_path(name: str) -> Path:
     """The file `name` (a relative path such as `fonts/Inter-Variable.woff2`) in `static/`."""
+    if "\0" in name:   # no such file on any system, and resolve() raises ValueError on it
+        raise FileNotFoundError(name)
     p = (STATIC / name).resolve()
     if not p.is_relative_to(STATIC) or not p.is_file():
         raise FileNotFoundError(name)
