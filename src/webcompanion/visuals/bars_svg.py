@@ -40,6 +40,8 @@ TITLE_Y = 34
 TITLE_LINE = 28
 SUB_GAP = 22
 BAR_H = 22
+LABEL_LINE = 20
+MIN_AXIS = 80         # the least room a bar's run needs beside its chip
 CHIP_H = 26
 CHIP_PAD = 9
 TICK_H = 30
@@ -263,8 +265,9 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
             out.append(_text("ttl", PAD, y, line))
         y += 6
     if spec.get("subtitle"):
-        y += SUB_GAP
-        out.append(_text("sub", PAD, y, spec["subtitle"]))
+        for line in _wrap(spec["subtitle"], "vz-sb", W - 2 * PAD):
+            y += SUB_GAP
+            out.append(_text("sub", PAD, y, line))
     if log:  # the scale is said on the board, never only in the ticks
         label = "log scale"
         bw = _width(label, "vz-sb") + 18
@@ -273,12 +276,15 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
         y += 6
     top = y + 22
     notes = any(b.get("note") for b in bars)
-    min_pitch = MIN_PITCH + (14 if notes else 0)
+    labels = [_wrap(b["label"], "vz-nm", W - 2 * PAD) for b in bars]   # a wide label takes a second line
+    min_pitch = MIN_PITCH + (14 if notes else 0) + LABEL_LINE * (max(len(ls) for ls in labels) - 1)
     pitch = max(min_pitch, min(MAX_PITCH, FILL_H / len(bars)))
     dec = _decimal(spec)
     chips = [_chip_text(b["value"], unit, dec) for b in bars]
     chip_w = [_width(c, "vz-nm") + 2 * CHIP_PAD for c in chips]
     x0, x1 = PAD, W - PAD - max(chip_w) - 8        # a bar's longest run, leaving room for its chip
+    if x1 - x0 < MIN_AXIS:
+        raise ValidationError(f"unit {unit!r} leaves no room for the bars: a unit is a word or two")
     rows_bottom = top + pitch * len(bars)
 
     grid: list[str] = []
@@ -293,11 +299,10 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
         att = _attrs(key=key)
         ry = top + i * pitch
         tone = b.get("tone", "plain")
-        with tm.face("stage"):
-            label_lines = tm.wrap(b["label"], "vz-nm", W - 2 * PAD)
-        by = ry + 18
-        out.append(_text("nm", PAD, by, label_lines[0], att))
-        line_y = by
+        line_y = ry + 18
+        for k, line in enumerate(labels[i]):
+            line_y += LABEL_LINE if k else 0
+            out.append(_text("nm", PAD, line_y, line, att))
         if b.get("note"):
             line_y += 18
             out.append(_text("sb", PAD, line_y, b["note"], att))
