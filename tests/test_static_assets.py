@@ -108,4 +108,8 @@ def test_the_runtime_does_not_claim_the_token_is_reminted():
     """It is not. It lives in the daemon's config file and survives every
     restart on purpose -- reminting would invalidate the IDE plugin's saved
     credential mid-session, which is the package's central invariant."""
-    assert "reminted on every restart" not in _read("core.js")
+    src = " ".join(line.strip().lstrip("/ ") for line in _read("core.js").splitlines())
+    claims = [m for m in re.findall(r"[^.]*\bremint\w*[^.]*", src, re.I)
+              if not re.search(r"\bnot\b|would invalidate", m, re.I)]
+    assert not claims, claims
+    assert "The token is NOT reminted on restart" in src, "the page no longer says the token outlives a restart"
