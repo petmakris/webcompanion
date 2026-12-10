@@ -21,7 +21,7 @@ import json
 import os
 import secrets
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_PORT = 3080
@@ -51,6 +51,9 @@ class Config:
     # this path off: no `tailscale whois` shellout on the request path
     # unless the owner has actually configured a login to trust.
     tailscale_owner_login: str | None = None
+    # Names, besides this computer's own, a request may come in under: a
+    # proxy's. See hosts.py.
+    allowed_hosts: list = field(default_factory=list)
 
 
 def config_path() -> Path:
@@ -126,6 +129,10 @@ def load(path: Path | None = None) -> Config:
     login_raw = raw.get("tailscale_owner_login")
     tailscale_owner_login = login_raw.strip() if isinstance(login_raw, str) and login_raw.strip() else None
 
+    hosts_raw = raw.get("allowed_hosts")
+    allowed_hosts = [h.strip() for h in hosts_raw if isinstance(h, str) and h.strip()] \
+        if isinstance(hosts_raw, list) else []
+
     own_token = _str("token", "")
     shared = "" if own_token else shared_token()
     return Config(
@@ -136,6 +143,7 @@ def load(path: Path | None = None) -> Config:
         idle_expiry_hours=_int_or_none("idle_expiry_hours", DEFAULT_IDLE_EXPIRY_HOURS),
         workspace_root=ws,
         tailscale_owner_login=tailscale_owner_login,
+        allowed_hosts=allowed_hosts,
     )
 
 
@@ -156,6 +164,7 @@ def write(cfg: Config, path: Path | None = None) -> None:
         "idle_expiry_hours": cfg.idle_expiry_hours,
         "workspace_root": str(cfg.workspace_root) if cfg.workspace_root else None,
         "tailscale_owner_login": cfg.tailscale_owner_login,
+        "allowed_hosts": cfg.allowed_hosts,
     }
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix="config.", suffix=".tmp")
     try:
