@@ -56,8 +56,11 @@ def test_serve_names_the_port_holder_when_it_can_be_determined(tmp_path, monkeyp
 def test_serve_writes_a_pidfile_while_running_and_removes_it_on_stop(tmp_path, monkeypatch):
     from webcompanion import paths as pathsmod
 
+    with socket.socket() as probe:  # a config of port 0 means the default one, which may be in use
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
     p = tmp_path / "config.json"
-    cfgmod.write(cfgmod.Config(port=0, token="t", bind="127.0.0.1"), p)
+    cfgmod.write(cfgmod.Config(port=port, token="t", bind="127.0.0.1"), p)
     monkeypatch.setattr(cfgmod, "config_path", lambda: p)
     monkeypatch.setattr(pathsmod, "state_root", lambda: tmp_path / "state")
 

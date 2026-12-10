@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import plistlib
 import sys
 import zipfile
@@ -403,6 +404,12 @@ def test_an_empty_copy_of_the_package_never_replaces_the_archive(tmp_path, monke
 def test_the_zipapp_passes_the_exit_code_on(tmp_path):
     import subprocess
     pyz = svc.build_zipapp(tmp_path / "w.pyz")
+    # Without a config it would ask the default port, where a real daemon may answer.
+    config = tmp_path / ".claude" / "webcompanion" / "config.json"
+    config.parent.mkdir(parents=True)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        config.write_text(json.dumps({"port": probe.getsockname()[1]}))
     assert subprocess.run([sys.executable, str(pyz), "status"], capture_output=True,
                           env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}).returncode == 1
 
