@@ -105,3 +105,42 @@ def test_put_many_replace_with_one_bad_anchor_deletes_nothing(tmp_path):
     with pytest.raises(ValueError):
         items.put_many(tmp_path, {"b-2": {"t": "good"}, "": {"t": "bad"}}, replace=True)
     assert items.load_all(tmp_path) == {"b-1": {"t": "old"}}
+
+
+def test_one_undecodable_item_file_does_not_hide_the_others(tmp_path):
+    items.put(tmp_path, "b-1", {"t": "good"})
+    (tmp_path / "bad.json").write_bytes(b'{"anchor": "bad", "body": "\xff\xfe"}')
+    assert items.snapshot(tmp_path) == {"b-1": {"body": {"t": "good"}, "version": 1}}
+    assert items.load_one(tmp_path, "bad") is None
+
+
+def test_an_anchor_with_half_a_character_is_rejected_before_anything_is_written(tmp_path):
+    with pytest.raises(ValueError):
+        items.put_many(tmp_path, {"b-1": {"t": "good"}, "b-\ud83d": {"t": "bad"}})
+    assert items.load_all(tmp_path) == {}
+
+
+def test_an_anchor_named_like_the_version_chain_does_not_overwrite_it(tmp_path):
+    items.put(tmp_path, "b-1", {"t": "a"})
+    items.snapshot(tmp_path)
+    items.put(tmp_path, "b-1", {"t": "b"})
+    assert items.snapshot(tmp_path)["b-1"]["version"] == 2
+    assert items.put_if(tmp_path, ".versions", {"t": "x"}) == 1
+    snap = items.snapshot(tmp_path)
+    assert (snap["b-1"]["version"], snap[".versions"]["body"]) == (2, {"t": "x"})
+    assert items.delete(tmp_path, ".versions") is True
+    assert items.snapshot(tmp_path)["b-1"]["version"] == 2
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_a_number_that_is_not_json_is_rejected(tmp_path, value):
+    """Python writes NaN, the browser's JSON.parse refuses it, and with it
+    every item of the session."""
+    with pytest.raises(ValueError):
+        items.put(tmp_path, "b-1", {"n": value})
+
+
+def test_the_size_limit_counts_greek_text_as_it_was_sent(tmp_path):
+    items.put(tmp_path, "b-1", {"t": "α" * 700_000})  # 1.4 MB of UTF-8
+    with pytest.raises(ValueError):
+        items.put(tmp_path, "b-2", {"t": "α" * (items.MAX_BODY_BYTES // 2 + 1)})
