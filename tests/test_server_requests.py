@@ -98,8 +98,8 @@ def test_a_body_of_unknown_length_is_refused_and_the_connection_closed(
         daemon, call, header, status):
     sid = _session(call)
     call("PUT", f"/s/{sid}/items/a", {"v": 1})
-    answer = _raw(daemon, b"PUT /s/%s/items/a HTTP/1.1\r\nHost: x\r\n%s\r\n\r\n"
-                          % (sid.encode(), header) + b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n",
+    answer = _raw(daemon, b"PUT /s/%s/items/a HTTP/1.1\r\nHost: localhost\r\n%s\r\n\r\n"
+                          % (sid.encode(), header) + b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n",
                   wait=4)
     assert answer.startswith(b"HTTP/1.1 " + status)
     assert answer.count(b"HTTP/1.1 ") == 1 and answer.endswith(b"<EOF>")
@@ -158,7 +158,7 @@ def test_bad_json_is_called_bad_json(call, daemon):
 
 def test_a_body_too_large_to_hold_is_a_413(daemon, call):
     sid = _session(call)
-    answer = _raw(daemon, b"PUT /s/%s/items/a HTTP/1.1\r\nHost: x\r\n"
+    answer = _raw(daemon, b"PUT /s/%s/items/a HTTP/1.1\r\nHost: localhost\r\n"
                           b"Content-Length: 99999999999999\r\n\r\n{}" % sid.encode(), wait=5)
     assert answer.startswith(b"HTTP/1.1 413") and answer.endswith(b"<EOF>")
 

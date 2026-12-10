@@ -118,10 +118,17 @@ be treated as fatal for the whole request, not retried.
 
 ## Who may write
 
-Two independent gates apply to every request, in this order:
+Three independent gates apply, in this order:
 
-1. **Contract check** (above). Fails closed with `426`.
-2. **Ownership check**, only for routes marked **write** in the table
+1. **Host name check**, on every request. The `Host` header must name this
+   computer: `localhost` (or a name under it), an IP address, the computer's
+   own name, its `@devdomains` name, or a name in `allowed_hosts` in
+   `config.json`. No `Host` at all passes, and so
+   does a request with the right write token. Fails closed with `403`; the body
+   names the refused host and the setting. It stops a website that points its
+   own name at this computer.
+2. **Contract check** (above), on every request. Fails closed with `426`.
+3. **Ownership check**, only for routes marked **write** in the table
    below. Fails closed with `403 forbidden`.
 
 A caller is the **owner** if either is true:
@@ -281,7 +288,9 @@ inside the event stream.
 ## Failure modes a client should distinguish
 
 - **`403 forbidden`** — the caller is not the owner. Only returned from
-  routes marked **write** above (plus `GET /api/sessions?scope=all`).
+  routes marked **write** above (plus `GET /api/sessions?scope=all`). Any
+  route also answers `403` when the request came in under a host name the
+  daemon does not know; that body says `allowed_hosts`.
 - **`409 Conflict`** — an ambiguous slug: it names a live session in more
   than one `kind`. The body lists the kinds; retry with `?kind=<kind>`.
 - **`408 Request Timeout`** — only from `/s/{sid}/api/upload`: the declared

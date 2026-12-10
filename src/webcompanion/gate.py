@@ -195,6 +195,13 @@ def _host_hostname(host: str) -> str | object | None:
     return _hostname(f"//{host}") if host else None
 
 
+def _has_token(handler, token: str) -> bool:
+    presented = _header(handler, WRITE_TOKEN_HEADER)
+    # As bytes: compare_digest raises TypeError for text that is not ASCII.
+    return bool(presented and token and secrets.compare_digest(
+        presented.encode("utf-8", "surrogatepass"), token.encode("utf-8", "surrogatepass")))
+
+
 def is_owner(handler, token: str, owner_login: str | None = None) -> bool:
     """Three ways to be the owner, and no fourth.
 
@@ -233,16 +240,27 @@ def is_owner(handler, token: str, owner_login: str | None = None) -> bool:
         return True
 
     addr = handler.client_address[0]
-    presented = _header(handler, WRITE_TOKEN_HEADER)
-    # As bytes: compare_digest raises TypeError for text that is not ASCII.
-    if presented and token and secrets.compare_digest(
-            presented.encode("utf-8", "surrogatepass"), token.encode("utf-8", "surrogatepass")):
+    if _has_token(handler, token):
         return True
 
     if owner_login and _is_tailscale_addr(addr):
         return _tailscale_login(addr) == owner_login
 
     return False
+
+
+def check_host(handler, known, token: str) -> tuple[bool, str]:
+    """(ok, message). Every request is checked, not only a write: a page that
+    points its own name at this computer could otherwise read every session,
+    and the Origin test in `is_owner` cannot see it (Origin and Host agree, and
+    a same-origin GET carries no Origin). The right token passes under any
+    name: such a page cannot know it. `known` is a `hosts.KnownHosts`."""
+    host = _header(handler, "Host")
+    if _has_token(handler, token) or known.admits(host):
+        return True, ""
+    return False, (f"forbidden: {host[:200]!r} is not a name of this computer that "
+                   f"webcompanion knows. If it is yours, add it to \"allowed_hosts\" in "
+                   f"~/.claude/webcompanion/config.json and restart the service.")
 
 
 def check_contract(handler) -> tuple[bool, str]:

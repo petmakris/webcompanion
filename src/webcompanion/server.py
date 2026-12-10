@@ -31,7 +31,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from webcompanion import CONTRACT, __version__
-from webcompanion import anchors, build, cleanup, events, gate, items, paths, speech, stream, threads, uploads, wake
+from webcompanion import anchors, build, cleanup, events, gate, hosts, items, paths, speech, stream, threads, uploads, wake
 from webcompanion.atomic import write_text_atomic
 from webcompanion.config import Config
 from webcompanion.registry import Registry
@@ -314,6 +314,8 @@ class Daemon:
         self.cfg = cfg
         self.state_root = Path(state_root) if state_root else paths.state_root()
         self.registry = Registry(self.state_root)
+        # The names a request may come in under.
+        self.hosts = hosts.KnownHosts(cfg.allowed_hosts)
         self.started_at = time.time()
         # Whether the Claude session behind a session would get a wake message now.
         self.listeners = wake.Listeners()
@@ -642,6 +644,14 @@ def _make_handler(daemon: Daemon):
             self._text(403, "forbidden")
             return False
 
+        def _admitted(self) -> bool:
+            """What every request passes first, whatever its route."""
+            ok, message = gate.check_host(self, daemon.hosts, daemon.cfg.token)
+            if not ok:
+                self._text(403, message)
+                return False
+            return self._contract_ok()
+
         def _contract_ok(self) -> bool:
             ok, message = gate.check_contract(self)
             if not ok:
@@ -720,7 +730,7 @@ def _make_handler(daemon: Daemon):
 
         # ── dispatch ────────────────────────────────────────────────────
         def do_GET(self):
-            if not self._contract_ok():
+            if not self._admitted():
                 return
             parsed = urlsplit(self.path)
             path = parsed.path
@@ -807,7 +817,7 @@ def _make_handler(daemon: Daemon):
             self._text(404, "not found")
 
         def do_POST(self):
-            if not self._contract_ok():
+            if not self._admitted():
                 return
             path = urlsplit(self.path).path
             if path == "/api/sessions":
@@ -869,7 +879,7 @@ def _make_handler(daemon: Daemon):
             self._text(404, "not found")
 
         def do_PUT(self):
-            if not self._contract_ok():
+            if not self._admitted():
                 return
             path = urlsplit(self.path).path
             m = _SID_ITEM_RE.match(path)
@@ -881,7 +891,7 @@ def _make_handler(daemon: Daemon):
             self._text(404, "not found")
 
         def do_PATCH(self):
-            if not self._contract_ok():
+            if not self._admitted():
                 return
             path = urlsplit(self.path).path
             m = _SID_ITEMS_RE.match(path)
@@ -893,7 +903,7 @@ def _make_handler(daemon: Daemon):
             self._text(404, "not found")
 
         def do_DELETE(self):
-            if not self._contract_ok():
+            if not self._admitted():
                 return
             path = urlsplit(self.path).path
             m = _SID_ITEM_RE.match(path)

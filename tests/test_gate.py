@@ -316,7 +316,7 @@ def test_token_comparison_uses_compare_digest_not_equality():
     # is a structural check: the token check must go through
     # secrets.compare_digest, not `==`, or a wrong guess doesn't take
     # constant time relative to a right one.
-    source = inspect.getsource(gate.is_owner)
+    source = inspect.getsource(gate._has_token)
     assert "secrets.compare_digest(" in source
     assert "presented == token" not in source
 
