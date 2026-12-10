@@ -11,7 +11,7 @@ README = Path(__file__).resolve().parents[1] / "README.md"
 
 
 def test_the_readme_states_the_platform_limit():
-    # threads.py imports fcntl. The claude-annotate README says macOS/Linux;
+    # threads.py imports fcntl. The glasshouse README says macOS/Linux;
     # this package's own README must say it too, for anyone who finds it on
     # PyPI without that context.
     text = README.read_text()

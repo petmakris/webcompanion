@@ -43,7 +43,7 @@ _BUILD_ID = build.build_id()
 
 # Path patterns for the sid-scoped routes. Kept at module scope, next to the
 # dispatch that uses them, rather than folded into a computed dispatch dict —
-# the audit that ships with claude-annotate greps for a literal
+# the audit that ships with glasshouse greps for a literal
 # `_require_owner()` call sitting directly inside each mutating route's
 # handler, so the routing stays a flat if/elif chain rather than a table of
 # functions.

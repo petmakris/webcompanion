@@ -2,7 +2,7 @@
 // webcompanion session as an op log: every create, edit, resolve, reply and
 // delete is one message in the thread of the board it is about, carrying its
 // op. `fold` puts every thread's ops in order and applies them, so every page
-// and claude-annotate's journey tool (skills/journey/store.py, the same
+// and glasshouse's journey tool (plugins/pages/skills/journey/store.py, the same
 // function in Python; skills/journey/tests run both on the same cases) see the
 // same comments. The page also applies the ops not sent yet, so a comment
 // made while the daemon is down shows at once and is sent once it is back.

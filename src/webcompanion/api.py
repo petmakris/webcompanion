@@ -167,7 +167,7 @@ def finish_session(sid: str, kind: str | None = None) -> None:
 
 def wake_to(sid: str, *, kind: str, claude_session_id: str | None = None) -> dict:
     """Name the Claude session the daemon wakes by a message when a question is queued for `sid`
-    (webcompanion's `wake.py`; the whole design is "Waking a session by message" in claude-annotate's `skills/_shared/README.md`): this session's own id (`CLAUDE_CODE_SESSION_ID`) unless one is given.
+    (webcompanion's `wake.py`; the whole design is "Waking a session by message" in this repository's `docs/waking-a-session.md`): this session's own id (`CLAUDE_CODE_SESSION_ID`) unless one is given.
     Sent on create and on attach alike, so a session reopened from another conversation wakes that one.
 
     Returns the daemon's `listener` ({via, member, alive, checked_at}) and adds `note` when this session

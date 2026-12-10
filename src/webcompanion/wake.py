@@ -9,7 +9,7 @@ heartbeat to go stale.
 The socket is found from Claude Code's own per-process session files
 (`~/.claude*/sessions/<pid>.json`, each holding `pid`, `sessionId` and
 `messagingSocketPath`). The line written is the one fleet's `post()` writes
-(claude-annotate `fleet/fleet.py`), copied here so webcompanion needs no fleet.
+(the fleet repository `fleet/fleet.py`), copied here so webcompanion needs no fleet.
 
 When the Claude session is not running, nothing is sent: the event stays
 queued in the session's state dir, and the skill reads it with
@@ -241,7 +241,7 @@ class Listeners:
     def _fetch(claude_session_id: str) -> dict:
         found = find_session(claude_session_id)
         # `member` stays in the answer for old readers. It is never False:
-        # claude-annotate's push reads False as "run `fleet join`", and no
+        # the fleet skill's push reads False as "run `fleet join`", and no
         # join is needed now. A session file naming the session is True.
         return {"member": True if found["known"] else None, "alive": found["alive"]}
 

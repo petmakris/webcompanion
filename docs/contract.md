@@ -57,16 +57,16 @@ every client kind that talks to it.
   directory to migrate from, having been written against this contract in
   the first place.
 
-  `journey` is claude-annotate's `/journey`: one session per app (slug
+  `journey` is glasshouse's `/journey`: one session per app (slug
   `mealy`, `billpod`, `tunatutor`), whose page is the app's journey canvas.
   It is a **persistent** kind: a session of it is meant to stay open
   for good, so idle expiry never finishes it, retention never deletes it, and
   `webcompanion watch` never drops one of its events (see `/api/submit`).
 
-  `draw` is claude-annotate's `/draw`: one session, slug `draw`, whose page is
+  `draw` is glasshouse's `/draw`: one session, slug `draw`, whose page is
   a drawing pad at a link that never changes. It is persistent too.
 
-  `icons` is claude-annotate's `/icons`: one session, slug `icons`, whose page
+  `icons` is glasshouse's `/icons`: one session, slug `icons`, whose page
   is the picture library picker at a link that never changes. A request on it
   (an item `req-<id>`, answered by an item `ans-<id>`) can wait for days, so
   it is persistent too. Its page writes items only and never calls

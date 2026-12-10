@@ -15,7 +15,7 @@
 // order, once it answers again; each carries its own id as source_event_id,
 // so a resend is never stored twice. Send marks the comments Claude has not
 // answered with one send time (a batch) and posts one event; the batch waits in
-// the comments until a Claude session the user attached (claude-annotate's
+// the comments until a Claude session the user attached (glasshouse's
 // /journey) answers it, in the same threads. A spoken
 // comment is written down in the browser by Azure's speech SDK, with a
 // ten-minute token from the daemon's /api/speech/token (no key in the page).

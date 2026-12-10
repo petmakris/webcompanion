@@ -43,7 +43,7 @@ and puts its sid and link in the page. The page then keeps its comments in the s
 (one thread per board, each message one op of canvas-store.js); its link is the session's page,
 so build it outside ~/Outbox. With `reruns`, every group whose
 `id` is set gets a Re-run button and the toolbar Re-run all and Send: each is an event on the
-session for the Claude session attached to it (claude-annotate's /journey; Send's batch waits in the
+session for the Claude session attached to it (glasshouse's /journey; Send's batch waits in the
 comments while none is), and the group shows
 the run's state from the session's `run/<group id>` item. Without the daemon the canvas builds
 without its session and says so.

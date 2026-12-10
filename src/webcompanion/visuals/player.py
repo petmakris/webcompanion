@@ -60,7 +60,7 @@ def render_any(spec: dict[str, Any], uid: str) -> str:
 
 
 def deck_svg(spec: dict[str, Any], uid: str, mode: str = "build", title: bool = False) -> str:
-    """The SVG for a slide deck (claude-annotate skills/slides), revealed by the deck's own present mode:
+    """The SVG for a slide deck (glasshouse plugins/pages/skills/slides), revealed by the deck's own present mode:
     every part with a build step (``mode="build"``) or a route step (``mode="route"``) becomes a ``.frag``
     with ``data-frag`` set to that step, so each click adds the next step. A route deck shows the route
     arrows and dims the parts the request never reaches, as the player's route mode does. The slide's own

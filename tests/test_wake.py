@@ -140,7 +140,7 @@ def test_a_queued_question_is_written_to_the_socket_named_in_the_session_file(ca
     s = _open(call)
     event_id = _ask(call, s)
     [text] = claude.inbox.texts()
-    # The first line is the one the claude-annotate skills read, unchanged.
+    # The first line is the one the glasshouse skills read, unchanged.
     assert text.splitlines()[0] == (
         f"WEBCOMPANION_EVENT skill=interactive-review sid={s['sid']} event_id={event_id}")
     assert f"webcompanion ack --sid {s['sid']} --event-id {event_id}" in text
@@ -225,7 +225,7 @@ def test_wake_to_reads_fresh_after_the_session_ended(call, claude):
 
 
 def test_wake_to_never_says_member_false(call, claude):
-    """claude-annotate's push reads member False as "run `fleet join`"."""
+    """the fleet skill's push reads member False as "run `fleet join`"."""
     for f in claude.sessions.glob("*.json"):
         f.unlink()
     _, s = call("POST", "/api/sessions", {"kind": "walkthrough", "cwd": "/proj"})
