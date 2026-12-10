@@ -98,8 +98,10 @@ never by trusting one side alone:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import shutil
+import socket
 import sys
 from pathlib import Path
 
@@ -154,7 +156,7 @@ def _under(candidate: Path, root: Path) -> bool:
 def _read_json(path: Path, default):
     try:
         return json.loads(Path(path).read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):  # ValueError: not JSON, or not even UTF-8
         return default
 
 
@@ -371,6 +373,11 @@ def apply(plan_rows: list[dict], cfg: cfgmod.Config, registry: Registry,
             summary["errors"] += 1
             _flag(kind, sid, "not a valid kind name")
             continue
+        if not paths.VALID_SID_RE.match(sid):
+            # Before anything moves: the new layout could not hold it.
+            summary["errors"] += 1
+            _flag(kind, sid, "not a valid session id")
+            continue
 
         source_present = old_base.is_dir()
         dest_present = new_base.exists()
@@ -453,7 +460,7 @@ def _daemon_is_answering() -> bool:
     request proves that.
     """
     from webcompanion import config as cfgmod
-    from webcompanion.client import ContractMismatch
+    from webcompanion.client import ContractMismatch, DaemonUnreachable, HttpError
     from webcompanion.commands._common import client_from_config
 
     # No config means this machine was never told about a daemon, so there is
@@ -467,8 +474,13 @@ def _daemon_is_answering() -> bool:
 
     try:
         client_from_config().health()
-    except ContractMismatch:
+    except (ContractMismatch, HttpError):
         return True  # answering, just not in a version we agree with
+    except DaemonUnreachable as e:
+        # Took the connection and then went quiet: busy or hung, but running.
+        cause = e.__cause__
+        return isinstance(getattr(cause, "reason", cause),
+                          (socket.timeout, ConnectionResetError, http.client.HTTPException))
     except Exception:
         return False
     return True
