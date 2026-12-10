@@ -13,6 +13,25 @@ SUB_MAX = 120      # characters: a sub, a line under a name, one line of detail
 SPEC_MAX = 80_000  # characters of JSON: a board bigger than this is a document, not a picture
 
 
+def check_types(v: Any, shape: Any, where: str, err: type[Exception]) -> None:
+    """Refuse a value of the wrong type by name, so a malformed spec is told what to fix instead of crashing the
+    drawing. `shape` is a type (or several), a list of one shape (a list of those) or a dict of shapes (an object: a
+    field that is missing or null is left to the board's own check)."""
+    if isinstance(shape, dict):
+        if not isinstance(v, dict):
+            raise err(f"{where} must be an object")
+        for k, s in shape.items():
+            if v.get(k) is not None:
+                check_types(v[k], s, f"{where}: {k}", err)
+    elif isinstance(shape, list):
+        if not isinstance(v, list):
+            raise err(f"{where} must be a list")
+        for i, x in enumerate(v):
+            check_types(x, shape[0], f"{where} {i}", err)
+    elif not isinstance(v, shape):
+        raise err(f"{where} must be " + ("text" if shape is str else "a number" if int in shape and str not in shape else "text or a number"))
+
+
 def check_text(text: Any, where: str, field: str, err: type[Exception], most: int = LABEL_MAX) -> None:
     """Refuse `text` when it is longer than `most` characters. Anything that is not text is left to the board's own check."""
     if isinstance(text, str) and len(text) > most:
@@ -23,7 +42,7 @@ def check_text(text: Any, where: str, field: str, err: type[Exception], most: in
 def check_size(spec: Any, err: type[Exception]) -> None:
     """Refuse a spec whose JSON is longer than SPEC_MAX characters."""
     try:
-        size = len(json.dumps(spec, default=str))
+        size = len(json.dumps(spec, default=str, ensure_ascii=False))
     except (TypeError, ValueError):
         return
     if size > SPEC_MAX:
