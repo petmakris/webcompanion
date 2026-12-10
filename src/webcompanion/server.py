@@ -1601,9 +1601,17 @@ def _make_handler(daemon: Daemon):
             if image_refs and not uploads.images_ok(image_refs, dirs["state_dir"]):
                 self._text(400, "images must reference this session's uploads")
                 return
-            event_id = events.append(dirs["events_dir"], {
-                "anchor": anchor, "text": text, "images": image_refs,
-            })
+            # Under the lock a finish takes, so a comment is either queued
+            # before the end or refused, never queued where nobody reads it.
+            with daemon.end_lock:
+                ended = _is_terminal(Path(dirs["state_dir"]))
+                if not ended:
+                    event_id = events.append(dirs["events_dir"], {
+                        "anchor": anchor, "text": text, "images": image_refs,
+                    })
+            if ended:
+                self._text(409, "this session has ended, so nobody would read the comment")
+                return
             daemon.registry.note_change(sid)
             self._wake_for_event(sid, dirs, event_id)
             self._json(202, {"event_id": event_id})

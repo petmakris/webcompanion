@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from webcompanion import items
 
 
@@ -113,6 +115,22 @@ def test_submit_queues_an_event_and_returns_its_id(call):
                         {"anchor": "b-1", "text": "please change this"})
     assert status == 202
     assert body["event_id"]
+
+
+@pytest.mark.parametrize("verb", ["finish", "cancel"])
+def test_a_comment_to_a_session_that_ended_is_refused_and_says_why(daemon, call, verb):
+    """It was answered 202 and nobody ever read it."""
+    s = _session(call)
+    comment = {"anchor": "b-1", "text": "one more thing"}
+    call("POST", f"/s/{s['sid']}/api/{verb}")
+    status, body = call("POST", f"/s/{s['sid']}/api/submit", comment)
+    assert status == 409
+    assert "session has ended" in str(body)
+    events_dir = Path(daemon.registry.lookup(s["sid"])["events_dir"])
+    assert list(events_dir.glob("*.json")) == []
+    # Reopened, the session takes comments again.
+    call("POST", f"/s/{s['sid']}/api/unfinish")
+    assert call("POST", f"/s/{s['sid']}/api/submit", comment)[0] == 202
 
 
 def test_submit_on_an_unknown_anchor_is_a_400(call):
