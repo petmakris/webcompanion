@@ -24,6 +24,7 @@ import re
 from html import escape
 from typing import Any
 
+from . import label_check
 from .map_svg import _cls, _markers, _text, _width, MARK
 from .sequence import ValidationError, validate as _validate_base
 
@@ -70,6 +71,17 @@ def _as_base(spec: dict[str, Any]) -> dict[str, Any]:
                 legend=[tone(x) for x in spec.get("legend") or []])
 
 
+_ID = (str, int)
+_SHAPE = {
+    "title": str, "subtitle": str, "aria": str,
+    "actors": [{"id": _ID, "label": str, "role": str, "tone": str}],
+    "steps": [{"id": _ID, "from": _ID, "to": _ID, "group": _ID, "reply_to": _ID, "label": str, "sub": str, "note": str,
+               "tone": str, "checks": [{"label": str}]}],
+    "groups": [{"id": _ID}], "phases": [{"label": str, "start_at": _ID, "tone": str}],
+    "legend": [{"label": str, "tone": str}], "outcome": {"tone": str},
+}
+
+
 def validate(spec: dict[str, Any]) -> None:
     """The base sequence rules, plus the fields only this renderer reads."""
     if not isinstance(spec, dict):
@@ -78,8 +90,11 @@ def validate(spec: dict[str, Any]) -> None:
         v = spec.get(field)
         if v is not None and (not isinstance(v, list) or not all(isinstance(x, dict) for x in v)):
             raise ValidationError(f"{field} must be a list of objects")
+    label_check.check_types(spec, _SHAPE, "sequence", ValidationError)
     _validate_base(_as_base(spec))
     for a in spec.get("actors") or []:
+        if not a["label"].strip():
+            raise ValidationError(f"actor {a.get('id')!r}: label required")
         if a.get("role") is not None and not isinstance(a["role"], str):
             raise ValidationError(f"actor {a.get('id')!r}: role must be text")
     for s in spec.get("steps") or []:
@@ -181,6 +196,8 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
         if not placed:
             col_of[aid] = len(cols)
             cols.append([aid])
+    for members in cols:    # a column is headed by the actor who comes first in time, whatever order the spec names them in
+        members.sort(key=lambda m: life[m][0])
     first_in_col = {members[0] for members in cols}
 
     def head_width(a: dict) -> float:
@@ -211,7 +228,10 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
             y += SUB_GAP
     head_top = y
     y = head_top + HEAD_H + 18
-    note_x = right_edge + NOTE_GAP
+    # notes stand in one column right of the lanes, clear of the chip of a self step that has a note beside it
+    own = [xs[idx[s["from"]]] + SELF_W + 12 + _lines_w(_chip_lines(s)) + 2 * CHIP_PAD_X
+           for s in steps if s["arrow"] == "self" and s.get("note")]
+    note_x = max([right_edge] + own) + NOTE_GAP
     notes_w = 0.0
 
     head_at: dict[str, float] = {}       # where each later actor's head is drawn
@@ -252,10 +272,14 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
             lo -= 40
             hi += 40
             lines = _chip_lines(s)
+            span = hi
+            hi = max(hi, lo + _lines_w(lines) + 24)   # words longer than the lanes they span widen their band
+            right_edge = max(right_edge, hi) if hi > span else right_edge
             h = CHIP_LINE * max(1, len(lines)) + 2 * CHIP_PAD_Y
             g.append(f'<rect class="{_cls("chip", tone)}" x="{lo:.0f}" y="{y:.0f}" width="{hi - lo:.0f}" height="{h:.0f}" rx="6"/>')
             for k, (t, m) in enumerate(lines):
                 g.append(_text(_cls("sb", "mono" if m else ""), lo + 12, y + CHIP_PAD_Y + 14 + CHIP_LINE * k, t))
+            arrow_y = y + h / 2
             y += h + ROW_GAP
         elif s["arrow"] == "self":
             lines = _chip_lines(s)
@@ -346,8 +370,8 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
         for who in (s["from"], s["to"]):
             life_y.setdefault(who, [0.0, 0.0])
             life_y[who][1] = max(life_y[who][1], y - 4)
-        key = f' data-key="step:{escape(s["id"], quote=True)}"' if keyed else ""
-        out_rows.append(f'<g data-step="{escape(s["id"], quote=True)}"{key}{att}>' + "".join(g) + "</g>")
+        key = f' data-key="step:{escape(str(s["id"]), quote=True)}"' if keyed else ""
+        out_rows.append(f'<g data-step="{escape(str(s["id"]), quote=True)}"{key}{att}>' + "".join(g) + "</g>")
 
     lane_end = y
     outcome = spec.get("outcome")
@@ -372,7 +396,7 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
 
     # lifelines and heads
     def akey(a: dict) -> str:
-        return f' data-key="actor:{escape(a["id"], quote=True)}"' if keyed else ""
+        return f' data-key="actor:{escape(str(a["id"]), quote=True)}"' if keyed else ""
 
     for i, a in enumerate(actors):
         aid = a["id"]
