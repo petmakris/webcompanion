@@ -35,6 +35,7 @@ export function open({ path = "/s/x/", hash = "" } = {}) {
   set("location", { pathname: path, hash, search: "", host: "example.org", reload() {} });
   set("sessionStorage", storage);
   set("history", { replaceState(s, t, url) { location.hash = (/#.*/.exec(url) || [""])[0]; } });
+  set("Element", shim.Element);
   set("EventSource", Stream);
   set("fetch", fetch);
   globalThis.console.warn = () => {};

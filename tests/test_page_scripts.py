@@ -217,3 +217,39 @@ document.querySelector(".wc-composer button").click(); await settle(); const ear
 up({ id: "img" }); await settle(); done({ early, sent });
 """)
     assert out["early"] is None and out["sent"]["images"] == [{"id": "img"}]
+
+
+# ---- page files the skills share --------------------------------------------------------------------
+
+SHARED = """
+open();
+const shared = STATIC + "/../shared/static/";
+"""
+
+
+def test_a_cleared_drawing_is_saved_cleared():
+    out = page(SHARED + """
+const ctx = new Proxy({}, { get: (_, p) => (p === "measureText" ? () => ({ width: 0 }) : () => {}), set: () => true });
+kit.shim.Element.prototype.getContext = () => ctx;
+run(shared + "drawpad.js");
+const saved = [];
+window.DrawPad.open({ strokes: [{ tool: "pen", color: "#000000", size: 4, points: [[0, 0, 0.5], [9, 9, 0.5]] }], onChange: (s) => saved.push(s.length) });
+await settle(); const act = (a) => document.querySelector(`[data-act="${a}"]`).click();
+act("clear"); act("undo"); done(saved);
+""")
+    assert out == [0, 1]
+
+
+def test_a_stepped_diagram_keeps_the_focus_and_says_its_step():
+    out = page(SHARED + """
+setBody(`<body><div data-vz-player><div><svg class="vz"><rect data-p="x" data-b="1"></rect><rect data-p="y" data-b="2"></rect></svg></div>
+<script class="vz-steps" type="application/json">{}</script></div></body>`);
+run(shared + "vz-reveal.js"); await settle();
+const b = (t) => [...document.querySelectorAll("button")].find((x) => x.textContent === t);
+b("Build it up").click(); b("Next").focus(); b("Next").click(); b("Next").click();
+const at = document.activeElement.textContent, off = b("Next").disabled;
+b("Previous").focus(); b("Previous").click(); b("Previous").click();
+done({ at, off, back: document.activeElement.textContent, live: document.querySelector(".vz-cap").getAttribute("aria-live"),
+  step: document.querySelector('[aria-current="step"]')?.textContent });
+""")
+    assert out == {"at": "Previous", "off": True, "back": "Next", "live": "polite", "step": "0"}

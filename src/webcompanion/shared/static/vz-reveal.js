@@ -70,6 +70,7 @@
     bar.append(modeBox, ctl);
     const cap = document.createElement('div');
     cap.className = 'vz-cap';
+    cap.setAttribute('aria-live', 'polite');   // the step's words are the only news of a step to a screen reader
     cap.innerHTML = '<span class="vz-n"></span><strong></strong><p></p>';
     root.append(bar, cap);
     svg.classList.add('outline');
@@ -118,6 +119,7 @@
       }
       [...chips.children].forEach((b, i) => {
         b.classList.toggle('cur', i === cur);
+        if (i === cur) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
         b.classList.toggle('seen', i < cur);
         const c = mode && (caps[mode] || [])[i - 1];
         b.setAttribute('aria-label', i ? `Step ${i}${c ? ': ' + c.title : ''}` : 'Start');
@@ -132,9 +134,12 @@
     }
 
     function go(n) {
-      const fwd = n === cur + 1;
+      const fwd = n === cur + 1, had = document.activeElement;
       cur = Math.max(0, Math.min(mode ? last[mode] : 0, n));
       paint(fwd);
+      // a disabled button loses the focus, and with it the arrow keys
+      if (had === next && next.disabled) prev.focus();
+      if (had === prev && prev.disabled) next.focus();
     }
     function stop() { clearInterval(timer); timer = null; play.textContent = 'Play'; }
     function setMode(m) { stop(); mode = m; cur = 0; paint(false); }
