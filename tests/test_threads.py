@@ -79,3 +79,58 @@ def test_encode_anchor_is_shared_with_items_so_names_match(tmp_path):
         threads.append_message(threads_dir, anchor, {"role": "user", "text": "x"})
         expected_name = f"{items.encode_anchor(anchor)}.json"
         assert (threads_dir / expected_name).exists(), anchor
+
+
+def test_a_damaged_thread_hides_itself_and_not_the_others(tmp_path):
+    threads.append_message(tmp_path, "good", {"role": "user", "text": "x"})
+    for name, data in {"list": b"[]", "nomsgs": b'{"anchor": "nomsgs", "version": 1}',
+                       "ver": b'{"anchor": "ver", "version": null, "messages": []}',
+                       "msg": b'{"anchor": "msg", "version": 1, "messages": ["x"]}',
+                       "bytes": b'{"anchor": "\xff\xfe"}'}.items():
+        (tmp_path / f"{name}.json").write_bytes(data)
+        assert threads.load(tmp_path, name)["messages"] == []
+    assert threads.list_versions(tmp_path) == {"good": 1}
+    assert set(threads.snapshot(tmp_path)) == {"good"}
+
+
+def test_a_reply_to_a_damaged_thread_keeps_the_damaged_file(tmp_path):
+    (tmp_path / "b-1.json").write_text('{"anchor": "b-1", "messages": [{"text": "lo')
+    assert threads.append_message(tmp_path, "b-1", {"role": "user", "text": "x"}) is True
+    assert "lo" in (tmp_path / "b-1.json.unreadable").read_text()
+    assert len(threads.load(tmp_path, "b-1")["messages"]) == 1
+
+
+def test_a_reply_never_replaces_a_thread_that_could_not_be_read(tmp_path, monkeypatch):
+    """Too many open files for a moment read as "no comments yet", and the
+    next reply saved that over the whole conversation."""
+    import pytest
+    from pathlib import Path
+
+    threads.append_message(tmp_path, "b-1", {"role": "user", "text": "first"})
+    real = Path.read_text
+
+    def fails_once(self, *a, **k):
+        if self.name == "b-1.json":
+            raise OSError(24, "Too many open files")
+        return real(self, *a, **k)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_text", fails_once)
+        with pytest.raises(OSError):
+            threads.append_message(tmp_path, "b-1", {"role": "user", "text": "second"})
+    assert [m["text"] for m in threads.load(tmp_path, "b-1")["messages"]] == ["first"]
+
+
+def test_a_thread_started_again_after_a_delete_never_repeats_a_version(tmp_path):
+    """A page that last saw version 1 was told "version 1" again for the new
+    comment, so it kept showing the deleted one."""
+    d = tmp_path / "threads"
+    for text in ("a", "b"):
+        seen = threads.list_versions(d).get("b-1", 0)
+        threads.append_message(d, "b-1", {"role": "user", "text": text})
+        assert threads.list_versions(d)["b-1"] > seen
+        last = threads.list_versions(d)["b-1"]
+        threads.delete(d, "b-1")
+        threads.append_message(d, "b-1", {"role": "user", "text": "new"})
+        assert threads.list_versions(d)["b-1"] > last
+    assert threads.load(d, "other")["version"] == 0
