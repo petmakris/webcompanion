@@ -234,7 +234,9 @@ def is_owner(handler, token: str, owner_login: str | None = None) -> bool:
 
     addr = handler.client_address[0]
     presented = _header(handler, WRITE_TOKEN_HEADER)
-    if presented and token and secrets.compare_digest(presented, token):
+    # As bytes: compare_digest raises TypeError for text that is not ASCII.
+    if presented and token and secrets.compare_digest(
+            presented.encode("utf-8", "surrogatepass"), token.encode("utf-8", "surrogatepass")):
         return True
 
     if owner_login and _is_tailscale_addr(addr):
