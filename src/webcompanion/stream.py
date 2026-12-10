@@ -125,6 +125,10 @@ def serve(handler, sid: str, dirs: dict, *, registry, is_terminal) -> None:
         handler.send_header("Connection", "keep-alive")
         handler.send_header("X-Accel-Buffering", "no")
         handler.end_headers()
+        # The body has no length, so closing is the only thing that ends it.
+        # Left open, a client that reads to the end after `session-ended`
+        # waits for ever, and so does this thread, outside the cap.
+        handler.close_connection = True
 
         def emit(name: str, obj: dict) -> bool:
             try:
@@ -159,6 +163,11 @@ def serve(handler, sid: str, dirs: dict, *, registry, is_terminal) -> None:
         if not emit("connected", {}):
             return
 
+        # Taken BEFORE the snapshot below. Read after it, the counter already
+        # covers a change that landed while the snapshot was being read, and
+        # that change is then never reported.
+        seen = registry.version(sid)
+
         # The opening snapshot echoes every anchor the caller could already
         # see with its own first GET -- a client that has just fetched
         # current state does not need to re-render on these. Marked
@@ -175,7 +184,6 @@ def serve(handler, sid: str, dirs: dict, *, registry, is_terminal) -> None:
 
         # Compared against a VALUE, not an edge. A change landing between the
         # snapshot above and the wait below is not lost.
-        seen = registry.version(sid)
         idle_elapsed = 0.0
         while True:
             if _client_gone(handler):
@@ -185,17 +193,22 @@ def serve(handler, sid: str, dirs: dict, *, registry, is_terminal) -> None:
             woke = now > seen
             seen = now
 
-            if is_terminal(state_dir):
-                # Otherwise this loop re-reads every file every POLL_SECONDS
-                # per connected client, forever.
-                emit("session-ended", {})
-                return
+            # Read before the acks, so an ack written just before the session
+            # was finished is still reported ahead of `session-ended`: a page
+            # that locks while a comment is in flight never unlocks without it.
+            ended = is_terminal(state_dir)
 
             new_acks = acked_event_ids(consumed_dir)
             for event_id in sorted(new_acks - last_acks):
                 if not emit("event-acked", {"event_id": event_id}):
                     return
             last_acks = new_acks
+
+            if ended:
+                # Otherwise this loop re-reads every file every POLL_SECONDS
+                # per connected client, forever.
+                emit("session-ended", {})
+                return
 
             if not woke:
                 idle_elapsed += POLL_SECONDS
