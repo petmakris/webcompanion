@@ -233,11 +233,24 @@ def ops_of(threads: dict) -> list[dict]:
 def fold(threads: dict, now: str | None = None) -> tuple[dict, list[dict]]:
     """The store the threads' ops make, and the ops refused with why."""
     s = {"version": 1, "comments": []}
-    refused = []
+    refused, early = [], []  # early: the comment or reply it is about has not come yet
     for op in ops_of(threads):
         s, err = apply_op(s, op, now or now_iso())
         if err:
             refused.append({"op": op, "error": err})
+            if err.startswith(("No comment ", "No reply ")):
+                early.append(refused[-1])
+        # A machine whose clock is behind writes a reply "before" its comment.
+        again = not err and op.get("kind") in ("create", "reply")
+        while again:
+            again = False
+            for e in early:
+                s, err = apply_op(s, e["op"], now or now_iso())
+                if not err:
+                    early.remove(e)
+                    refused[:] = [r for r in refused if r is not e]
+                    again = True
+                    break
     return s, refused
 
 

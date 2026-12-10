@@ -173,10 +173,27 @@ var CanvasStore = (function () {
   }
   // The store every op in the threads makes, and the ops it refused.
   function fold(threads, now) {
-    var s = { version: 1, comments: [] }, refused = [];
-    opsOf(threads).forEach(function (op) {
+    var s = { version: 1, comments: [] }, refused = [], early = [];  // early: the comment or reply it is about has not come yet
+    function apply(op) {
       var r = applyOp(s, op, now || new Date().toISOString());
-      if (r.error) refused.push({ op: op, error: r.error }); else s = r.store;
+      if (!r.error) s = r.store;
+      return r;
+    }
+    function nowThere(e) {
+      if (apply(e.op).error) return false;
+      early.splice(early.indexOf(e), 1);
+      refused.splice(refused.indexOf(e), 1);
+      return true;
+    }
+    opsOf(threads).forEach(function (op) {
+      var r = apply(op);
+      if (r.error) {
+        refused.push({ op: op, error: r.error });
+        if (r.status === 404) early.push(refused[refused.length - 1]);
+      } else if (op.kind === 'create' || op.kind === 'reply') {
+        // A machine whose clock is behind writes a reply "before" its comment.
+        while (early.some(nowThere)) { /* each one that applies may let another */ }
+      }
     });
     return { store: s, refused: refused };
   }

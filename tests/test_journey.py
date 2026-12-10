@@ -55,6 +55,16 @@ CASES = {
                               msg({"kind": "delete", "id": "m", "at": "2026-10-30T09:02:00Z"}),
                               msg({"kind": "move", "id": "n", "board": "b/01", "boardTitle": "B", "at": "2026-10-30T09:03:00Z"})]},
     },
+    "a machine whose clock is behind": {
+        "a/01": {"messages": [
+            msg(create("k", board="a/01")),
+            msg({"kind": "editReply", "id": "k", "replyId": "r", "text": "Fixed it", "at": "2026-10-30T08:40:00Z"}),
+            msg({"kind": "reply", "id": "k", "at": "2026-10-30T08:50:00Z",
+                 "reply": {"id": "r", "text": "Fixed", "by": "claude"}}, role="agent"),
+            msg({"kind": "update", "id": "k", "status": "resolved", "at": "2026-10-30T08:55:00Z"}),
+            msg({"kind": "update", "id": "ghost", "status": "resolved", "at": "2026-10-30T08:56:00Z"}),
+            msg({"kind": "update", "id": "k", "status": "open", "at": "2026-10-30T09:05:00Z"})]},
+    },
     "ops ordered by their own time across threads, the daemon's time without one": {
         "z/09": {"messages": [msg({"kind": "reply", "id": "q", "reply": {"id": "r", "text": "late"}}, ts=1793350000)]},
         "a/01": {"messages": [msg(create("q", board="z/09", at="2026-10-30T08:00:00Z"))]},
@@ -79,6 +89,14 @@ def test_the_python_store_folds_threads_exactly_as_the_page_does(name):
     for c in st["comments"]:
         c["waiting"] = store.waiting(c)
     assert [st, [r["error"] for r in refused]] == js_fold(CASES[name])
+
+
+def test_a_reply_from_a_machine_whose_clock_is_behind_is_not_lost():
+    st, refused = store.fold(CASES["a machine whose clock is behind"], T)
+    [c] = st["comments"]
+    assert [r["text"] for r in c["replies"]] == ["Fixed it"]
+    assert c["status"] == "open", "what was said late never undoes what was said after"
+    assert [r["op"]["id"] for r in refused] == ["ghost"]
 
 
 def test_waiting_is_open_and_written_on_after_claudes_last_answer():
