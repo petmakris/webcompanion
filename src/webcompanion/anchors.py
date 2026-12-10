@@ -111,7 +111,8 @@ def _read_lines(path: Path) -> list:
     """File as a list of lines, newline stripped. Undecodable bytes replaced
     rather than raising: a pane showing a mojibake line is still better than
     a block that failed to render."""
-    text = path.read_text(encoding="utf-8", errors="replace")
+    # utf-8-sig: a byte order mark is not part of the first line.
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
     lines = text.split("\n")
     # A trailing newline yields a final empty element that is not a line.
     if lines and lines[-1] == "":
@@ -136,7 +137,8 @@ def resolve_anchor(a: dict, root) -> dict:
     try:
         root_real = Path(root).resolve()
         target = (root_real / rel).resolve()
-    except (OSError, ValueError, TypeError) as e:
+    except (OSError, ValueError, TypeError, RuntimeError) as e:
+        # RuntimeError is a symlink loop, before Python 3.13.
         # Bounded to the exception's class name, not its stringified form:
         # a TypeError's message can carry a repr of whatever `root` was, and
         # an OSError's can carry the absolute path -- see the read-failure
@@ -148,10 +150,11 @@ def resolve_anchor(a: dict, root) -> dict:
     # inside the repo pointing out of it must not smuggle a file through.
     if not target.is_relative_to(root_real):
         return _fail(a, "refused", "%s: resolves outside the workspace" % rel)
-    if not target.is_file():
-        return _fail(a, "missing", "%s: no such file in the workspace" % rel)
-
     try:
+        # Raises before Python 3.14 for a name that is too long or a
+        # directory this process may not enter.
+        if not target.is_file():
+            return _fail(a, "missing", "%s: no such file in the workspace" % rel)
         size = target.stat().st_size
     except OSError as e:
         # Same rule as the read-failure branch below: report the relative

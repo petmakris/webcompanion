@@ -162,3 +162,20 @@ def test_resolve_all_on_an_empty_code_list_is_empty(repo):
 def test_anchor_problem_names_the_problem(bad, expect):
     problem = anchors.anchor_problem(bad)
     assert problem and expect in problem
+
+
+def test_a_path_that_cannot_be_checked_is_a_marker_not_an_exception(repo):
+    """One bad anchor must not blank the page: before Python 3.13 a symlink
+    loop raises RuntimeError, before 3.14 a too long name raises OSError."""
+    (repo / "loop").symlink_to(repo / "loop")
+    for name in ("loop", "x" * 5000):
+        out = anchors.resolve_anchor({"file": name, "line": 1, "snippet": "x"}, repo)
+        assert out["status"] in ("missing", "refused")
+        assert str(repo) not in out["message"]
+
+
+def test_a_byte_order_mark_is_not_part_of_the_first_line(repo):
+    (repo / "bom.cs").write_bytes(b"\xef\xbb\xbfusing System;\nclass A {}\n")
+    out = anchors.resolve_anchor({"file": "bom.cs", "line": 1, "snippet": "using System;"}, repo)
+    assert out["status"] == "ok"
+    assert out["lines"][0]["text"] == "using System;"
