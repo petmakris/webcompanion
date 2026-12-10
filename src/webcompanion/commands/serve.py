@@ -10,6 +10,7 @@ launchers printed.
 """
 from __future__ import annotations
 
+import argparse
 import shutil
 import signal
 import socket
@@ -101,6 +102,10 @@ def _remove_pidfile() -> None:
 
 
 def run(argv: list[str], *, _stop_event: threading.Event | None = None) -> int:
+    # Parsed for its refusals: `serve --help` used to start the daemon.
+    argparse.ArgumentParser(
+        prog="webcompanion serve",
+        description="Run the daemon in the foreground until signalled.").parse_args(argv)
     cfg = cfgmod.load()
 
     # A failed plain bind is EVIDENCE, not a verdict. It fails for a listening
