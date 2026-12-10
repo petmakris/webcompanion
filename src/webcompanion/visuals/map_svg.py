@@ -101,10 +101,20 @@ def _text_field(obj: dict, key: str, where: str, required: bool = False) -> None
         raise ValidationError(f"{where}: {key} must be text")
 
 
+_NUM = (int, float)
+_BOX_SHAPE: dict[str, Any] = {"lines": [object], "width": _NUM}
+_BOX_SHAPE["children"] = [_BOX_SHAPE]
+_SHAPE = {
+    "boxes": [_BOX_SHAPE], "zones": [{"label": str, "boxes": [str]}], "legend": [{"label": str}],
+    "arrows": [{"from": str, "to": str, "points": [[_NUM]]}],
+}
+
+
 def validate(spec: dict[str, Any]) -> None:
     """Raise ValidationError if the spec is malformed; otherwise return None."""
     if not isinstance(spec, dict):
         raise ValidationError("a map spec is an object")
+    label_check.check_types(spec, _SHAPE, "map", ValidationError)
     label_check.check_map(spec, ValidationError)
     for k in ("title", "subtitle", "aria"):
         _text_field(spec, k, "map")
@@ -205,6 +215,9 @@ def validate(spec: dict[str, Any]) -> None:
                 raise ValidationError(f"{where}: unknown {end} box {a.get(end)!r}")
         if a["from"] == a["to"]:
             raise ValidationError(f"{where}: from and to are the same box")
+        pts = a.get("points")
+        if pts and (len(pts) < 2 or any(len(p) != 2 for p in pts)):
+            raise ValidationError(f"{where}: points is a list of two or more [x, y]")
         _tone(a, where)
         _text_field(a, "label", where)
         for k in ("b", "r", "n"):
@@ -334,7 +347,7 @@ def _layout(spec: dict, extra: dict[int, float]) -> _Grid:
     col_w = [float(spec.get("_min_w", BOX_MIN_W))] * n_cols
     for b in top_boxes:
         if b.get("cols", 1) == 1:
-            col_w[b["col"]] = max(col_w[b["col"]], _content_w(b), float(b.get("width", 0)))
+            col_w[b["col"]] = max(col_w[b["col"]], _content_w(b), float(b.get("width") or 0))
     wrap_cols = bool(spec.get("_wrap_cols"))
     col_lines: list[list[str]] = []
     for c, label in enumerate(cols):
@@ -351,7 +364,7 @@ def _layout(spec: dict, extra: dict[int, float]) -> _Grid:
         span = b.get("cols", 1)
         if span > 1:
             have = sum(col_w[b["col"]:b["col"] + span]) + sum(gaps[b["col"]:b["col"] + span - 1])
-            need = max(_content_w(b), float(b.get("width", 0)))
+            need = max(_content_w(b), float(b.get("width") or 0))
             if need > have:
                 col_w[b["col"] + span - 1] += need - have
 

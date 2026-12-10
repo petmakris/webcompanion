@@ -440,6 +440,7 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
     if spec.get("subtitle"):
         top += 22
         out.append(_text("sub", PAD, top, spec["subtitle"]))
+    words_w = PAD * 2 + max(_width(spec.get("title") or "", "vz-ttl"), _width(spec.get("subtitle") or "", "vz-sb"))
     framed = has_frames(spec)
     with tm.face("stage"):
         label_w = max([_width(n.upper(), "vz-zl") for n in geo["shown"] if n] + [0])
@@ -456,6 +457,7 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
         out.append(_text("zl", PAD, y1 - 14, "AFTER"))
         out += parts_b + parts_a
         total_w, total_h = PAD + max(wb, wa) + PAD, y1 + ha + PAD
+        total_w = max(total_w, words_w)
         vb = {"before": (0, y0 - HEAD_H, total_w, hb + HEAD_H + PAD),  # a frame alone leaves the title out: the stage's header has it
               "after": (0, y1 - HEAD_H, total_w, total_h - (y1 - HEAD_H)),
               "both": (0, 0, total_w, total_h)}
@@ -463,7 +465,7 @@ def render(spec: dict[str, Any], uid: str, keyed: bool = False) -> str:
         parts, wf, hf = _frame(spec, geo, "after", PAD, y0, keyed, label_w)
         out += parts
         total_w, total_h = PAD + wf + PAD, y0 + hf + PAD
-        total_w = max(total_w, PAD * 2 + _width(spec.get("title") or "", "vz-ttl"))
+        total_w = max(total_w, words_w)
         vb = {"both": (0, 0, total_w, total_h)}
     # the same graph turned, for a narrow page: before above after, or the one frame
     tall: list[str] = []
