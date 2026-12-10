@@ -605,3 +605,22 @@ def test_one_missing_empty_folder_does_not_delete_the_whole_session(tmp_path):
     cleanup.sweep(cfg, reg)
 
     assert comment.exists()
+    assert dirs["assets_dir"].is_dir()
+    assert reg.lookup(sid), "and the session is still in the list"
+
+
+def test_a_restart_keeps_a_session_with_a_missing_empty_folder(tmp_path):
+    cfg, reg, dirs = _live_session(tmp_path, "251231-000000-0123456789abcdef")
+    (dirs["items_dir"] / "a.json").write_text("{}")
+    sid = "251231-000000-cafebabecafebabe"
+    empty = paths.make_session_dirs(cfg, "deck", sid)
+    reg.create("deck", sid, empty, {"title": "empty"}, str(tmp_path))
+    reg.persist()
+    dirs["assets_dir"].rmdir()
+    empty["assets_dir"].rmdir()
+
+    again = Registry(tmp_path / "state")
+    again.rehydrate()
+
+    assert [s for s, _ in again.items()] == ["251231-000000-0123456789abcdef"]
+    assert dirs["assets_dir"].is_dir() and not empty["assets_dir"].exists()

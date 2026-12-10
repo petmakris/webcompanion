@@ -236,6 +236,29 @@ class Registry:
         real = [v for k, v in dirs.items() if not str(k).startswith("_")]
         return bool(real) and all(cls._is_dir(p) for p in real)
 
+    @classmethod
+    def restore_folders(cls, sid: str, dirs: dict) -> None:
+        """Make the missing folders of a workspace that still holds an item or a
+        comment. One empty folder cleared away (a backup tool, `find -empty
+        -delete`) must not take the session out of the registry. A workspace
+        with nothing in it stays as it is, and so does a row that points
+        anywhere but the session's own folder.
+        """
+        real = [Path(v) for k, v in dirs.items()
+                if not str(k).startswith("_") and isinstance(v, (str, Path))]
+        try:
+            base = Path(dirs["items_dir"]).parent
+            if base.name != sid or all(cls._is_dir(p) for p in real):
+                return
+            held = [Path(dirs[k]) for k in ("items_dir", "threads_dir") if k in dirs]
+            if not any(d.is_dir() and any(d.iterdir()) for d in held):
+                return
+            for p in real:
+                if base in p.parents:
+                    p.mkdir(parents=True, exist_ok=True)
+        except (OSError, KeyError, TypeError, ValueError):
+            return
+
     def _read_file(self, path: Path) -> tuple[dict, str]:
         """(rows, status) for one persisted registry file."""
         try:
@@ -371,6 +394,7 @@ class Registry:
         for sid, dirs in snapshot.items():
             if not VALID_SID_RE.match(sid) or not isinstance(dirs, dict):
                 continue
+            self.restore_folders(sid, dirs)
             if not self._dirs_live(dirs):
                 continue
             restored[sid] = {k: (v if k.startswith("_") else Path(v))

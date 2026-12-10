@@ -274,10 +274,12 @@ def prune_dead_rows(registry: Registry) -> int:
     hazard documented above: `_mark` can recreate a lone `state_dir` for a
     sibling whose real workspace was already deleted, and that shell must
     count as dead so it can be reclaimed. This mirrors the strictness
-    `Registry.rehydrate` already applies on daemon start.
+    `Registry.rehydrate` already applies on daemon start. A workspace that
+    still holds an item or a comment gets its missing folders back instead.
     """
     removed = 0
     for sid, dirs in list(registry.items()):
+        registry.restore_folders(sid, dirs)
         real = [v for k, v in dirs.items() if not str(k).startswith("_")]
         if real and all(Path(p).is_dir() for p in real):
             continue
