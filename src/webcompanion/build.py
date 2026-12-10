@@ -51,7 +51,8 @@ def compute(pkg_dir: Path) -> str:
     pkg_dir = Path(pkg_dir)
     h = hashlib.sha256()
     for path in sorted(pkg_dir.rglob("*.py"), key=lambda p: p.relative_to(pkg_dir).as_posix()):
-        if "__pycache__" in path.parts:
+        # is_file: an editor's lock file (Emacs' `.#x.py`) is a link to nowhere.
+        if "__pycache__" in path.parts or not path.is_file():
             continue
         h.update(path.relative_to(pkg_dir).as_posix().encode("utf-8"))
         h.update(b"\0")
