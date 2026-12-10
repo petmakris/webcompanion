@@ -18,6 +18,9 @@ def run(argv: list[str]) -> int:
     client = Client(f"http://{cfg.bind}:{cfg.port}", cfg.token)
     try:
         health = client.health()
+    except ContractMismatch as e:
+        print("status: running, but this CLI and the daemon speak different contracts")
+        return report(e)
     except REPORTABLE as e:
         print("status: not running")
         return report(e)

@@ -45,6 +45,7 @@ SWEEP_FAILURE_MARKER = "startup_sweep_failed.json"
 # How much of the service log to show. Enough to carry a traceback and the
 # lines around it; not so much that the report stops being readable.
 LOG_TAIL_LINES = 20
+LOG_TAIL_BYTES = 256 * 1024
 
 
 def _service_file() -> tuple[Path, bool]:
@@ -106,10 +107,16 @@ def _log_tail(n: int = LOG_TAIL_LINES) -> list[str] | None:
     launchd rotates it, and nobody reads it until something else breaks.
     """
     try:
-        text = log_path().read_text(errors="replace")
+        with log_path().open("rb") as f:
+            # Only the end of it: nothing rotates this log, so it can be huge.
+            size = f.seek(0, 2)
+            f.seek(max(0, size - LOG_TAIL_BYTES))
+            text = f.read(LOG_TAIL_BYTES).decode("utf-8", errors="replace")
     except OSError:
         return None
     lines = [ln for ln in text.splitlines() if ln.strip()]
+    if size > LOG_TAIL_BYTES:
+        lines = lines[1:] or lines  # the first one starts in the middle
     return lines[-n:]
 
 
@@ -282,6 +289,15 @@ def run(argv: list[str]) -> int:
         print(f"config: missing at {cfg_path}")
         print("  run: webcompanion install-service")
     else:
+        try:
+            readable = isinstance(json.loads(cfg_path.read_text()), dict)
+        except (OSError, ValueError):
+            readable = False
+        if not readable:
+            ok = False
+            print(f"config: UNREADABLE at {cfg_path} -- the daemon runs on "
+                  f"defaults, without your port, token or limits")
+            print("  fix or delete that file, then run: webcompanion install-service")
         mode = cfg_path.stat().st_mode & 0o777
         print(f"config: {cfg_path} (mode {oct(mode)})")
         if mode != 0o600:
@@ -306,6 +322,10 @@ def run(argv: list[str]) -> int:
     print(f"zipapp: {pyz} ({'present' if pyz.is_file() else 'missing'})")
 
     service_path, service_installed = _service_file()
+    if service_installed and not pyz.is_file():
+        ok = False
+        print("  the service cannot start again without it. "
+              "run: webcompanion install-service")
     if not service_installed:
         ok = False
         print(f"service: NOT INSTALLED -- nothing at {service_path}")

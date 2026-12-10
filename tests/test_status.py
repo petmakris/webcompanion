@@ -20,3 +20,11 @@ def test_status_reports_not_running_when_the_daemon_is_unreachable(tmp_path, mon
 
     assert rc != 0
     assert "not running" in capsys.readouterr().out.lower()
+
+
+def test_status_says_a_daemon_of_another_contract_is_running(wired, monkeypatch, capsys):
+    from webcompanion import client
+    monkeypatch.setattr(client, "CONTRACT", 99)
+    assert status.run([]) == 1
+    out = capsys.readouterr().out
+    assert "not running" not in out and "status: running" in out
