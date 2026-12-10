@@ -28,33 +28,50 @@ UPLOAD_MAX_BYTES = 10 * 1024 * 1024
 # loopback, finite either way.
 UPLOAD_TIMEOUT_SECONDS = 30
 
+# How much of a refused body is read and thrown away before the refusal is
+# sent. Closing a connection that still has unread bytes resets it, and the
+# browser then shows a network error instead of the reason.
+REFUSED_BODY_MAX_BYTES = 64 * 1024 * 1024
+
 
 def handle(handler: BaseHTTPRequestHandler, dirs: dict) -> None:
     ctype = (handler.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
     ext = UPLOAD_EXT.get(ctype)
     if ext is None:
-        _send_text(handler, 415, "unsupported media type")
+        _refuse(handler, 415, "unsupported media type")
         return
     length_hdr = handler.headers.get("Content-Length")
     if not length_hdr:
-        _send_text(handler, 411, "length required")
+        _refuse(handler, 411, "length required")
         return
     try:
         length = int(length_hdr)
     except ValueError:
-        _send_text(handler, 400, "invalid content-length")
+        _refuse(handler, 400, "invalid content-length")
         return
     if length <= 0 or length > UPLOAD_MAX_BYTES:
-        _send_text(handler, 413, "payload too large")
+        _refuse(handler, 413, "payload too large")
         return
     body = _read_body(handler, length)
     if body is None:
-        _send_text(handler, 408, "request body timed out")
+        _send_text(handler, 408, "request body timed out", close=True)
+        return
+    if len(body) < length:
+        # The connection was lost half way: never keep half a picture.
+        _send_text(handler, 400, "the upload ended early", close=True)
         return
     images_dir = Path(dirs["state_dir"]) / "images"
-    images_dir.mkdir(parents=True, exist_ok=True)
     path = images_dir / f"{uuid.uuid4().hex}.{ext}"
-    path.write_bytes(body)
+    try:
+        images_dir.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+    except OSError as e:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        _send_text(handler, 507, f"the image could not be saved ({e.strerror or e.__class__.__name__})")
+        return
     body_json = json.dumps({"path": str(path), "size": len(body)})
     data = body_json.encode("utf-8")
     handler.send_response(200)
@@ -62,6 +79,24 @@ def handle(handler: BaseHTTPRequestHandler, dirs: dict) -> None:
     handler.send_header("Content-Length", str(len(data)))
     handler.end_headers()
     handler.wfile.write(data)
+
+
+def _refuse(handler: BaseHTTPRequestHandler, status: int, text: str) -> None:
+    """Answer an upload whose body is not wanted, and close the connection.
+
+    The body is still on the wire. Left there on a connection that stays
+    open, the browser's next request on it is read out of the image's bytes.
+    """
+    try:
+        left = min(int(handler.headers.get("Content-Length") or 0), REFUSED_BODY_MAX_BYTES)
+    except ValueError:
+        left = 0
+    while left > 0:
+        chunk = _read_body(handler, min(left, 64 * 1024))
+        if not chunk:
+            break
+        left -= len(chunk)
+    _send_text(handler, status, text, close=True)
 
 
 def _read_body(handler: BaseHTTPRequestHandler, length: int) -> bytes | None:
@@ -111,17 +146,19 @@ def images_ok(images, state_dir) -> bool:
             return False
         try:
             resolved = Path(p).resolve()
-        except (OSError, ValueError):
-            return False
-        if not resolved.is_relative_to(images_root) or not resolved.is_file():
+            if not resolved.is_relative_to(images_root) or not resolved.is_file():
+                return False
+        except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop, before 3.13
             return False
     return True
 
 
-def _send_text(handler: BaseHTTPRequestHandler, status: int, body: str) -> None:
+def _send_text(handler: BaseHTTPRequestHandler, status: int, body: str, *, close: bool = False) -> None:
     data = body.encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "text/plain; charset=utf-8")
     handler.send_header("Content-Length", str(len(data)))
+    if close:  # send_header also marks the handler to drop the connection
+        handler.send_header("Connection", "close")
     handler.end_headers()
     handler.wfile.write(data)
