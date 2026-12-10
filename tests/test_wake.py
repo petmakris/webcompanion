@@ -295,23 +295,31 @@ def test_poll_carries_the_listener_and_reads_it_in_the_background(call, claude):
 
 
 def test_listeners_keep_an_answer_for_the_ttl_and_never_block_a_poll():
-    asked = []
+    asked, gate = [], threading.Event()
 
     def fetch(sid):
         asked.append(sid)
-        time.sleep(0.2)
+        gate.wait(10)
         return {"member": True, "alive": len(asked) == 1}
 
-    lis = wake.Listeners(ttl=0.5, fetch=fetch)
-    first = lis.get(CLAUDE)
-    assert first["alive"] is None  # nothing known yet, and the call did not wait
-    time.sleep(0.3)
-    assert lis.get(CLAUDE)["alive"] is True
+    def until(what):
+        end = time.monotonic() + 10
+        while not what():
+            assert time.monotonic() < end, "waited too long"
+            time.sleep(0.01)
+
+    lis = wake.Listeners(ttl=60, fetch=fetch)
+    assert lis.get(CLAUDE)["alive"] is None  # nothing known yet, and the call did not wait
+    gate.set()
+    until(lambda: lis.get(CLAUDE)["alive"] is True and not lis.busy)
     assert asked == [CLAUDE]
-    time.sleep(0.4)
+    gate.clear()
+    lis.ttl = -1
     assert lis.get(CLAUDE)["alive"] is True  # stale: the old answer, a new one asked behind it
-    time.sleep(0.3)
-    assert lis.get(CLAUDE)["alive"] is False and len(asked) == 2
+    lis.ttl = 60
+    gate.set()
+    until(lambda: lis.get(CLAUDE)["alive"] is False)
+    assert len(asked) == 2
 
 
 def test_the_client_sends_by_claude_on_end(monkeypatch):
