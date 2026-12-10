@@ -18,6 +18,7 @@ import json
 import mimetypes
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -89,6 +90,62 @@ SWEEP_MARKER = "startup_sweep_failed.json"
 # design.md leaves the interval to the implementation, not the user, and a
 # fixed default here is what lets tests pass a near-zero interval instead.
 DEFAULT_SWEEP_INTERVAL_SECONDS = 30 * 60
+
+
+# A JSON body larger than this is refused (413) rather than read into memory.
+# Far above any real push: one item is at most 2 MB.
+MAX_JSON_BYTES = 64 * 1024 * 1024
+
+# How long a connection may be silent in the middle of a read or a write. A
+# phone that loses its network sends no FIN, so without a limit its idle
+# keep-alive connection holds a thread and a file descriptor for good.
+CONNECTION_TIMEOUT_SECONDS = 300
+
+# What is read, and for how long, of a body no route wanted. Past either limit
+# the connection is closed instead of being used again.
+DRAIN_MAX_BYTES = 16 * 1024 * 1024
+DRAIN_TIMEOUT_SECONDS = 2
+
+
+class _BodyReader:
+    """One request's body: never reads past it, and knows what is left of it.
+
+    The connection is keep-alive, so a byte of the body left unread is parsed
+    as the next request. A refused cross-site POST could carry a whole second
+    request in its body, one with no Origin header, and have it run as the
+    owner's."""
+
+    def __init__(self, raw, length: int):
+        self._raw = raw
+        self.left = length
+
+    def read(self, size: int = -1) -> bytes:
+        want = self.left if size is None or size < 0 else min(size, self.left)
+        data = self._raw.read(want)
+        self.left -= len(data)
+        return data
+
+    def drain(self) -> None:
+        budget = DRAIN_MAX_BYTES
+        while self.left > 0 and budget > 0:
+            data = self._raw.read1(min(65536, self.left, budget))
+            if not data:
+                return
+            self.left -= len(data)
+            budget -= len(data)
+
+
+def _refuse_constant(name: str):
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _is_file(path: Path) -> bool:
+    """`path.is_file()`, where a name too long or a folder that may not be
+    entered is "no" and not an exception (older Pythons raise)."""
+    try:
+        return path.is_file()
+    except OSError:
+        return False
 
 
 def _mark(state_dir: Path, name: str) -> None:
@@ -400,9 +457,78 @@ def _make_handler(daemon: Daemon):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         server_version = BANNER
+        timeout = CONNECTION_TIMEOUT_SECONDS
 
         def log_message(self, fmt, *args):
             pass  # the service log is for failures, not an access log
+
+        # ── one request, from its first byte to its last ────────────────
+        def parse_request(self) -> bool:
+            # One handler serves every request of a keep-alive connection, so
+            # what belongs to one request is reset here.
+            self._answered = False
+            self._cached_body = None
+            self._body_problem = None
+            if not super().parse_request():
+                return False
+            lengths = set(self.headers.get_all("Content-Length") or ["0"])
+            length = lengths.pop().strip()
+            if self.headers.get("Transfer-Encoding"):
+                refusal = (411, "a chunked body is not supported: send Content-Length")
+            elif lengths or not re.match(r"[0-9]{1,18}\Z", length):
+                refusal = (400, "Content-Length must be one whole number")
+            else:
+                self.rfile = _BodyReader(self.rfile, int(length))
+                return True
+            # Where this body ends cannot be known, so neither can where the
+            # next request begins: answer, and close.
+            self.rfile = _BodyReader(self.rfile, sys.maxsize)
+            self._refuse(*refusal)
+            return False
+
+        def send_response(self, code, message=None):
+            self._answered = True
+            super().send_response(code, message)
+
+        def handle_one_request(self) -> None:
+            connection_file = self.rfile
+            self._answered = False
+            try:
+                super().handle_one_request()
+            except (ConnectionError, socket.timeout):
+                self.close_connection = True  # the client went away: nobody to tell
+            except Exception as exc:
+                self.close_connection = True
+                traceback.print_exc(file=sys.stderr)
+                if not self._answered:
+                    try:
+                        self._refuse(500, "internal error (%s)" % type(exc).__name__)
+                    except Exception:
+                        pass
+            finally:
+                body, self.rfile = self.rfile, connection_file
+                if body is not connection_file and body.left:
+                    self._drain(body)
+
+        def _drain(self, body: _BodyReader) -> None:
+            try:
+                self.connection.settimeout(DRAIN_TIMEOUT_SECONDS)
+                body.drain()
+                self.connection.settimeout(self.timeout)
+            except (OSError, ValueError):
+                pass
+            if body.left:
+                self.close_connection = True
+
+        def _refuse(self, status: int, body: str) -> None:
+            """`_text`, on a connection that cannot be used again."""
+            data = body.encode("utf-8", "replace")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
 
         # ── plumbing ────────────────────────────────────────────────────
         def _json(self, status: int, obj) -> None:
@@ -422,10 +548,13 @@ def _make_handler(daemon: Daemon):
             self.wfile.write(data)
 
         def _html(self, status: int, body: str) -> None:
-            data = body.encode("utf-8")
+            # "replace": a title cut inside an emoji holds half a character,
+            # which UTF-8 cannot carry.
+            data = body.encode("utf-8", "replace")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(data)
 
@@ -435,27 +564,69 @@ def _make_handler(daemon: Daemon):
             except OSError:
                 self._text(404, "no such file")
                 return
-            ctype, _ = mimetypes.guess_type(str(path))
+            self._serve_bytes(data, path.name, no_store)
+
+        def _serve_bytes(self, data: bytes, name: str, no_store: bool = False) -> None:
+            ctype = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            if ctype.startswith("text/") or ctype in ("application/javascript",
+                                                      "application/json"):
+                # Without a charset a browser reads a .txt or .md as Latin-1,
+                # and Greek text as noise. Said only when it is true.
+                try:
+                    data.decode("utf-8")
+                    ctype += "; charset=utf-8"
+                except UnicodeDecodeError:
+                    pass
             self.send_response(200)
-            self.send_header("Content-Type", ctype or "application/octet-stream")
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
-            if no_store:
-                self.send_header("Cache-Control", "no-store")
+            # no-cache for the reason _serve_html gives: with no cache header
+            # a browser may keep a copy from before an upgrade.
+            self.send_header("Cache-Control", "no-store" if no_store else "no-cache")
             self.end_headers()
             self.wfile.write(data)
 
         def _body(self) -> dict:
+            """The request's JSON object, {} when there is none. When a body
+            came and could not be read, `_body_problem` says why; a route that
+            stores what it is sent calls `_payload` instead, which refuses."""
+            length = self.rfile.left
+            if length <= 0:
+                return {}
+            if length > MAX_JSON_BYTES:
+                self._body_problem = (413, f"the body is over {MAX_JSON_BYTES} bytes")
+                return {}
             try:
-                n = int(self.headers.get("Content-Length") or 0)
-            except ValueError:
+                raw = self.rfile.read(length)
+            except socket.timeout:
+                self.close_connection = True
+                self._body_problem = (408, "the body timed out")
                 return {}
-            if n <= 0:
+            if len(raw) < length:
+                self.close_connection = True
+                self._body_problem = (400, "the body ended early")
                 return {}
             try:
-                parsed = json.loads(self.rfile.read(n))
-            except (json.JSONDecodeError, UnicodeDecodeError):
+                parsed = json.loads(raw, parse_constant=_refuse_constant)
+            except (ValueError, RecursionError) as e:
+                # RecursionError's own words say nothing to a client.
+                why = e if isinstance(e, ValueError) else "nested too deep"
+                self._body_problem = (400, f"the body is not valid JSON: {why}")
                 return {}
-            return parsed if isinstance(parsed, dict) else {}
+            if not isinstance(parsed, dict):
+                self._body_problem = (400, "the body must be a JSON object")
+                return {}
+            return parsed
+
+        def _payload(self) -> dict | None:
+            """The body, or None once the caller has been told what is wrong
+            with it. Never {} for a body that could not be read: an item PUT
+            cut off half way would replace the item with an empty one."""
+            payload = self._body()
+            if self._body_problem is None:
+                return payload
+            self._text(*self._body_problem)
+            return None
 
         def _require_owner(self) -> bool:
             if gate.is_owner(self, daemon.cfg.token, daemon.cfg.tailscale_owner_login):
@@ -613,6 +784,16 @@ def _make_handler(daemon: Daemon):
             if m:
                 resolved, dirs = self._session(m.group(1))
                 if resolved is None:
+                    return
+                if resolved != m.group(1) and parse_qs(parsed.query).get("kind") \
+                        and daemon.registry.resolve(m.group(1)) is None:
+                    # Only `?kind=` picked this session, and the page's own
+                    # relative requests do not carry it: on the slug's address
+                    # every one of them would be a 409.
+                    self.send_response(302)
+                    self.send_header("Location", f"/s/{resolved}/")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
                     return
                 return self._get_shell(resolved, dirs)
             self._text(404, "not found")
@@ -786,8 +967,8 @@ def _make_handler(daemon: Daemon):
                       what="cancelled" if cancelled else "finished")
 
         def _body_cache(self) -> dict:
-            """The request body, read once (a second read of rfile blocks)."""
-            if not hasattr(self, "_cached_body"):
+            """The request body, read once."""
+            if self._cached_body is None:
                 self._cached_body = self._body()
             return self._cached_body
 
@@ -907,7 +1088,10 @@ def _make_handler(daemon: Daemon):
             resolved, dirs = self._session(sid)
             if resolved is None:
                 return
-            claude = self._body().get("claude_session_id")
+            payload = self._payload()
+            if payload is None:
+                return
+            claude = payload.get("claude_session_id")
             if not wake.valid_session_id(claude):
                 self._text(400, "claude_session_id must be a Claude Code session id")
                 return
@@ -940,7 +1124,9 @@ def _make_handler(daemon: Daemon):
         def _create_session(self) -> None:
             if not self._require_owner():
                 return
-            payload = self._body()
+            payload = self._payload()
+            if payload is None:
+                return
             kind = str(payload.get("kind") or "")
             cwd = str(payload.get("cwd") or "")
             if not paths.VALID_KIND_RE.match(kind):
@@ -1023,8 +1209,14 @@ def _make_handler(daemon: Daemon):
                 except ValueError:
                     self._text(400, "If-Match must be an item version (an integer)")
                     return
+            if self.rfile.left <= 0:
+                self._text(400, "the body must be a JSON object")
+                return
+            payload = self._payload()
+            if payload is None:
+                return
             try:
-                version = items.put_if(dirs["items_dir"], anchor, self._body(), expected)
+                version = items.put_if(dirs["items_dir"], anchor, payload, expected)
             except items.VersionMismatch as e:
                 self._json(412, {"version": e.current})
                 return
@@ -1037,7 +1229,9 @@ def _make_handler(daemon: Daemon):
         def _patch_items(self, sid: str, dirs: dict) -> None:
             if not self._require_owner():
                 return
-            payload = self._body()
+            payload = self._payload()
+            if payload is None:
+                return
             bodies = payload.get("items")
             if not isinstance(bodies, dict):
                 self._text(400, "items must be an object of anchor -> body")
@@ -1089,7 +1283,9 @@ def _make_handler(daemon: Daemon):
             if not threads.valid_anchor(anchor):
                 self._text(400, "invalid anchor")
                 return
-            payload = self._body()
+            payload = self._payload()
+            if payload is None:
+                return
             text = payload.get("text")
             if not isinstance(text, str) or not text.strip():
                 self._text(400, "text is required")
@@ -1116,7 +1312,10 @@ def _make_handler(daemon: Daemon):
         def _delete_thread(self, sid: str, dirs: dict) -> None:
             if not self._require_owner():
                 return
-            anchor = self._body().get("anchor")
+            payload = self._payload()
+            if payload is None:
+                return
+            anchor = payload.get("anchor")
             if not isinstance(anchor, str) or not threads.valid_anchor(anchor):
                 self._text(400, "anchor is required and must be a valid anchor")
                 return
@@ -1128,7 +1327,9 @@ def _make_handler(daemon: Daemon):
         def _register_assets(self, dirs: dict) -> None:
             if not self._require_owner():
                 return
-            payload = self._body()
+            payload = self._payload()
+            if payload is None:
+                return
             static_root = payload.get("static_root")
             if not isinstance(static_root, str) or not static_root:
                 self._text(400, "static_root is required")
@@ -1172,13 +1373,13 @@ def _make_handler(daemon: Daemon):
                 # never one trusted safe merely because it validated once at
                 # registration time.
                 target = (root / relpath).resolve()
-            except (OSError, ValueError):
+            except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop
                 self._text(403, "forbidden")
                 return
             if not target.is_relative_to(root):
                 self._text(403, "forbidden")
                 return
-            if not target.is_file():
+            if not _is_file(target):
                 if self._get_shared_asset(relpath):
                     return
                 self._text(404, "no such asset")
@@ -1202,10 +1403,13 @@ def _make_handler(daemon: Daemon):
                 with as_file(res) as path:
                     if not path.is_file():
                         return False
-                    self._serve_file(path)
-                    return True
+                    data = path.read_bytes()
             except (OSError, ValueError):
                 return False
+            # Outside the try: a client that leaves mid-write is not a missing
+            # file, and answering 404 into the middle of one would be worse.
+            self._serve_bytes(data, parts[-1])
+            return True
 
         def _serve_html(self, path: Path) -> None:
             # With the icon, and never from the browser's cache: with no cache header Chrome kept a copy from
@@ -1235,7 +1439,9 @@ def _make_handler(daemon: Daemon):
         def _register_mount(self, dirs: dict) -> None:
             if not self._require_owner():
                 return
-            payload = self._body()
+            payload = self._payload()
+            if payload is None:
+                return
             name, root_raw = payload.get("name"), payload.get("root")
             if not isinstance(name, str) or not _MOUNT_NAME_RE.match(name):
                 self._text(400, "name must match ^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -1284,13 +1490,13 @@ def _make_handler(daemon: Daemon):
             try:
                 root = root.resolve()
                 target = (root / relpath).resolve()
-            except (OSError, ValueError):
+            except (OSError, ValueError, RuntimeError):  # RuntimeError: a symlink loop
                 self._text(403, "forbidden")
                 return
             if project is None or not root.is_relative_to(project) or not target.is_relative_to(root):
                 self._text(403, "forbidden")
                 return
-            if not target.is_file() or any(p.startswith(".") for p in target.relative_to(root).parts):
+            if not _is_file(target) or any(p.startswith(".") for p in target.relative_to(root).parts):
                 self._text(404, "no such file")
                 return
             self._serve_file(target, no_store=True)
@@ -1372,7 +1578,9 @@ def _make_handler(daemon: Daemon):
         def _submit(self, sid: str, dirs: dict) -> None:
             if not self._require_owner():
                 return
-            payload = self._body()
+            payload = self._payload()
+            if payload is None:
+                return
             anchor = payload.get("anchor")
             text = payload.get("text")
             if not isinstance(anchor, str) or not items.valid_anchor(anchor):
@@ -1432,6 +1640,9 @@ def _make_handler(daemon: Daemon):
                 return
             stream.serve(self, resolved, dirs, registry=daemon.registry,
                          is_terminal=_is_terminal)
+            # The response has no length: a client reading it to its end waits
+            # until the connection closes.
+            self.close_connection = True
 
         # ── open in editor ──────────────────────────────────────────────
         def _path_in_any_session_cwd(self, target: Path) -> bool:
@@ -1444,7 +1655,7 @@ def _make_handler(daemon: Daemon):
                     continue
                 try:
                     root_real = Path(cwd).resolve()
-                except (OSError, ValueError):
+                except (OSError, ValueError, RuntimeError):
                     continue
                 if target.is_relative_to(root_real):
                     return True
@@ -1474,7 +1685,9 @@ def _make_handler(daemon: Daemon):
         def _speech_script(self) -> None:
             if not self._require_owner():
                 return
-            b = self._body()
+            b = self._payload()
+            if b is None:
+                return
             try:
                 out = speech.write_script(
                     self._speech_cfg(), daemon.state_root / speech.CACHE_DIR,
@@ -1488,7 +1701,9 @@ def _make_handler(daemon: Daemon):
         def _open_in_editor(self) -> None:
             if not self._require_owner():
                 return
-            payload = self._body()
+            payload = self._payload()
+            if payload is None:
+                return
             file_ = payload.get("file")
             if not isinstance(file_, str) or not file_:
                 self._text(400, "file is required")
@@ -1497,13 +1712,13 @@ def _make_handler(daemon: Daemon):
             line = line if isinstance(line, int) and not isinstance(line, bool) and line > 0 else None
             try:
                 target = Path(file_).resolve()
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, RuntimeError) as e:
                 self._text(400, "path could not be resolved (%s)" % e.__class__.__name__)
                 return
             if not self._path_in_any_session_cwd(target):
                 self._text(403, "forbidden: outside every session's workspace")
                 return
-            if not target.is_file():
+            if not _is_file(target):
                 self._text(404, "no such file")
                 return
             try:
