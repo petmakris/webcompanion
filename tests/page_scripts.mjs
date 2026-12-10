@@ -26,7 +26,7 @@ async function fetch(url, opts = {}) {
   let a = daemon[path];
   if (typeof a === "function") a = await a(path, opts);
   if (a === undefined) throw new TypeError("no answer");
-  if (typeof a === "number") return { ok: false, status: a, json: async () => ({}) };
+  if (typeof a === "number") return { ok: false, status: a, json: async () => ({}), text: async () => "" };
   return { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(a)) };
 }
 export function open({ path = "/s/x/", hash = "" } = {}) {

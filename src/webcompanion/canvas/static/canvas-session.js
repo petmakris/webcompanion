@@ -33,13 +33,17 @@ if (DATA.session && /^\/s\/[^\/]+\/assets\//.test(location.pathname)) {
     function call(method, path, body) {
       var opts = { method: method, headers: {}, cache: 'no-store' };
       for (var k in HEADERS) opts.headers[k] = HEADERS[k];
+      // An answer that never comes must not hold the comment queue for good.
+      var ctl = window.AbortController ? new AbortController() : null;
+      var timer = ctl ? setTimeout(function () { ctl.abort(); }, 30000) : null;
+      if (ctl) opts.signal = ctl.signal;
       if (body !== undefined) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
       return fetch(BASE + path, opts).then(function (r) {
         if (!r.ok) {
           return r.text().then(function (t) { var e = new Error((t || '').trim() || 'HTTP ' + r.status); e.status = r.status; throw e; });
         }
         return r.status === 204 ? {} : r.json();
-      });
+      }).then(function (v) { clearTimeout(timer); return v; }, function (e) { clearTimeout(timer); throw e; });
     }
     function enc(anchor) { return encodeURIComponent(anchor); }
 
@@ -62,7 +66,7 @@ if (DATA.session && /^\/s\/[^\/]+\/assets\//.test(location.pathname)) {
     }
 
     // ── The stream ──
-    var es = null;
+    var es = null, streamed = false;
     function stream() {
       if (!window.EventSource) return;
       es = new EventSource(BASE + 'stream');
@@ -79,8 +83,17 @@ if (DATA.session && /^\/s\/[^\/]+\/assets\//.test(location.pathname)) {
         var d = JSON.parse(e.data || '{}');
         if (d.anchor) emit('thread', d.anchor);
       });
-      es.addEventListener('connected', function () { emit('online', true); });
-      es.onerror = function () { emit('online', false); };
+      es.addEventListener('connected', function () {
+        emit('online', true);
+        // Connected again: what changed meanwhile came on no stream.
+        if (streamed) { loadItems(); emit('thread', null); }
+        streamed = true;
+      });
+      es.onerror = function () {
+        emit('online', false);
+        // 2 is CLOSED (a proxy's 502 while the daemon restarts): the browser does not try again by itself.
+        if (es && es.readyState === 2) { es = null; setTimeout(stream, 5000); }
+      };
     }
     setInterval(function () { if (document.visibilityState === 'visible') { loadItems(); emit('thread', null); } }, 60000);
     document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') { loadItems(); emit('thread', null); } });
