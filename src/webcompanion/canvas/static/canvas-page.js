@@ -546,6 +546,8 @@ canvas.addEventListener('pointerdown', function (e) {
   if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
   if (e.button === 1) e.preventDefault();
   stopAnim(true);
+  // A pointer pressed twice lost its first release (a menu or another window took it): that press is over.
+  if (e.pointerId in pointers) lift(e);
   if (count === 0) dragged = false;
   pointers[e.pointerId] = pos(e);
   count++;
@@ -602,14 +604,19 @@ canvas.addEventListener('click', function (e) {
   dragged = false;
   var more = e.target.closest('.more[data-full]');
   if (more) { e.stopPropagation(); e.preventDefault(); openFull(more.getAttribute('data-full'), more.closest('.shot').getAttribute('data-caption'), +more.getAttribute('data-w')); return; }
-  if (hooks.click && hooks.click(e)) { e.stopPropagation(); e.preventDefault(); }
+  if (hooks.click && hooks.click(e)) { e.stopPropagation(); e.preventDefault(); return; }
+  // Enter on a tall shot (a click with no pointer, detail 0) is its arrow's press: the arrow itself takes no focus.
+  var keyed = e.detail === 0 && e.target.closest('.shot');
+  more = keyed && keyed.querySelector('.more[data-full]');
+  if (more) openFull(more.getAttribute('data-full'), keyed.getAttribute('data-caption'), +more.getAttribute('data-w'));
 }, true);
 
 // A tall shot's whole image over the canvas at its own width (a phone's or a desktop's), scrolled from its top;
 // ✕, Esc or a click beside it closes it.
-var full = null;
+var full = null, fullFrom = null;
 function openFull(src, caption, w) {
   closeFull();
+  fullFrom = document.activeElement;
   full = el('div', 'full-view');
   full.setAttribute('role', 'dialog');
   full.setAttribute('aria-modal', 'true');
@@ -620,7 +627,17 @@ function openFull(src, caption, w) {
   document.body.appendChild(full);
   full.querySelector('.full-close').focus();
 }
-function closeFull() { if (full) { full.remove(); full = null; } }
+function closeFull() {
+  if (!full) return;
+  full.remove(); full = null;
+  if (fullFrom && fullFrom.focus && fullFrom.isConnected) fullFrom.focus();
+}
+// A button or a link the keyboard is on: Space presses it, and does not pan.
+function keyedButton(t) {
+  var b = t && t.closest && t.closest('button, a[href], [role="button"]');
+  if (!b || b.classList.contains('shot')) return false;
+  try { return b.matches(':focus-visible'); } catch (err) { return false; }
+}
 document.addEventListener('keydown', function (e) { if (full && e.key === 'Escape') { e.stopPropagation(); closeFull(); } }, true);
 canvas.addEventListener('dragstart', function (e) { e.preventDefault(); });
 
@@ -630,7 +647,8 @@ function go(hash, instant) {
   if (hooks.go && hooks.go(hash, instant)) return true;
   var m = /^#(?:board-|b-)(.+)$/.exec(hash) || /^#(\d+)$/.exec(hash), c = /^#c-(\d+)$/.exec(hash), t = null, v;
   if (m) {
-    var want = decodeURIComponent(m[1]);
+    var want = m[1];
+    try { want = decodeURIComponent(want); } catch (err) { /* a stray % in the link: no board is called that */ }
     unfoldBoard(want);
     t = boardEls.filter(function (o) { return o.box && o.data.status !== 'failure' && String(boardKey(o.data)) === want; })[0];
   }
@@ -690,6 +708,7 @@ document.addEventListener('keydown', function (e) {
   if (hooks.key && hooks.key(e)) { e.preventDefault(); return; }
   // Figma's keys: Space held pans, Shift+1 fits all, Shift+0 is 100 %, + and − zoom.
   if (e.code === 'Space') {
+    if (keyedButton(t)) return;
     e.preventDefault();
     if (!space) { space = true; canvas.classList.add('hand'); }
   } else if (e.shiftKey && e.code === 'Digit1') { e.preventDefault(); actions('fit'); }
@@ -698,7 +717,7 @@ document.addEventListener('keydown', function (e) {
   else if (e.key === '-' || e.key === '_') { e.preventDefault(); actions('out'); }
 });
 document.addEventListener('keyup', function (e) {
-  if (e.code === 'Space') { e.preventDefault(); space = false; canvas.classList.remove('hand'); }
+  if (e.code === 'Space' && space) { e.preventDefault(); space = false; canvas.classList.remove('hand'); }
 });
 window.addEventListener('blur', function () { space = false; canvas.classList.remove('hand'); });
 

@@ -380,7 +380,8 @@ var DepthMath = (function () {
     var r2 = rho * rho, r4 = r2 * r2;
     var b0 = (b.w * b.w - a.w * a.w + r4 * u1 * u1) / (2 * a.w * r2 * u1);
     var b1 = (b.w * b.w - a.w * a.w - r4 * u1 * u1) / (2 * b.w * r2 * u1);
-    var q0 = Math.log(Math.sqrt(b0 * b0 + 1) - b0), q1 = Math.log(Math.sqrt(b1 * b1 + 1) - b1);
+    // -asinh(b) is log(sqrt(b²+1) - b), which loses every digit for a large b: a flight into a deep zoom was NaN
+    var q0 = -Math.asinh(b0), q1 = -Math.asinh(b1);
     S = (q1 - q0) / rho;
     at = function (k) {
       if (k <= 0) return { cx: a.cx, cy: a.cy, w: a.w };
