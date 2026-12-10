@@ -188,3 +188,21 @@ def test_a_workspace_that_is_gone_reads_as_terminal(tmp_path):
     live = tmp_path / "state" / "here"
     live.mkdir(parents=True)
     assert _is_terminal(live) is False
+
+
+def test_files_that_could_not_be_deleted_are_not_called_deleted(tmp_path, monkeypatch):
+    """The row went and the answer was 200 while the files stayed, and
+    `persist` then brought the row back because its folders were still there."""
+    d = _daemon(tmp_path)
+    try:
+        sid = _session(d)
+        base = _workspace(d, sid)
+        monkeypatch.setattr("webcompanion.server.shutil.rmtree", lambda *a, **kw: None)
+        status, body = _call(d, "DELETE", f"/s/{sid}/?force=1")
+        assert status == 500 and str(base) in body
+        assert d.registry.lookup(sid) is not None
+        monkeypatch.undo()
+        assert _call(d, "DELETE", f"/s/{sid}/")[0] == 200
+        assert not base.exists()
+    finally:
+        d.stop()

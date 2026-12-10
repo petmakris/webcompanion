@@ -125,12 +125,8 @@ def _watcher_seen_at(state_dir: Path) -> int | None:
     has ever beaten for this session. Never raises: a half-written or
     hand-edited file reads as "no watcher", not as a 500 from /poll."""
     try:
-        raw = (Path(state_dir) / _HEARTBEAT_FILE).read_text()
-    except OSError:
-        return None
-    try:
-        return int(raw.strip())
-    except ValueError:
+        return int((Path(state_dir) / _HEARTBEAT_FILE).read_text().strip())
+    except (OSError, ValueError):  # ValueError: not a number, or not UTF-8
         return None
 
 
@@ -206,7 +202,7 @@ def _read_asset_root(base: Path) -> dict | None:
     """
     try:
         raw = json.loads((Path(base) / _ASSETS_MARKER).read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return None
     if not isinstance(raw, dict):
         return None
@@ -221,7 +217,7 @@ def _read_mounts(base: Path) -> dict:
     """{name: root} for this session; {} when none are registered or the file is unreadable."""
     try:
         raw = json.loads((Path(base) / _MOUNTS_MARKER).read_text())
-    except (OSError, json.JSONDecodeError):
+    except (OSError, ValueError):
         return {}
     if not isinstance(raw, dict):
         return {}
@@ -255,6 +251,11 @@ class Daemon:
         self.started_at = time.time()
         # Whether the Claude session behind a session would get a wake message now.
         self.listeners = wake.Listeners()
+        # Ending a session is check-then-mark: two pages ending it at once must
+        # not both find it live and wake Claude twice.
+        self.end_lock = threading.Lock()
+        # mounts.json is read, changed and written back.
+        self.mounts_lock = threading.Lock()
         self._httpd: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         # The second background thread this daemon ever spawns (the HTTP
@@ -337,7 +338,13 @@ class Daemon:
         # to be told about, so it goes in the same durable marker -- and it
         # keeps the marker standing on a boot where the sweep itself was
         # clean but the registry was not.
-        preserved = self.registry.persist()
+        preserved = None
+        try:
+            preserved = self.registry.persist()
+        except OSError as exc:  # a full disk: the same rule as the sweep above
+            print(f"webcompanion: could not write {self.registry.sessions_file}, "
+                  f"continuing: {exc}", file=sys.stderr)
+            problem.setdefault("error", f"{type(exc).__name__}: {exc}")
         if preserved is not None:
             print(f"webcompanion: {self.registry.sessions_file} could not be "
                   f"parsed; preserved it as {preserved}", file=sys.stderr)
@@ -757,8 +764,9 @@ def _make_handler(daemon: Daemon):
             if resolved is None:
                 return
             state_dir = Path(dirs["state_dir"])
-            was_live = not _is_terminal(state_dir)
-            _mark(state_dir, _FINISHED_MARKER)
+            with daemon.end_lock:
+                was_live = not _is_terminal(state_dir)
+                _mark(state_dir, _FINISHED_MARKER)
             daemon.registry.note_change(resolved)
             self._wake_on_end(resolved, dirs, state_dir, was_live, cancelled=False)
             self._json(200, {"ok": True})
@@ -827,6 +835,12 @@ def _make_handler(daemon: Daemon):
             _mark(state_dir, _FINISHED_MARKER)
             daemon.registry.note_change(sid)
             shutil.rmtree(base, ignore_errors=True)
+            if base.exists():
+                # Unregistering it now would answer "deleted" for files still
+                # on disk, and `persist` would bring the row back.
+                self._text(500, "the session's files could not all be deleted: "
+                                "%s is still there" % base)
+                return
             daemon.registry.unregister(sid)
             daemon.registry.persist()
             self._json(200, {"ok": True, "sid": sid, "kind": kind})
@@ -838,8 +852,9 @@ def _make_handler(daemon: Daemon):
             if resolved is None:
                 return
             state_dir = Path(dirs["state_dir"])
-            was_live = not _is_terminal(state_dir)
-            _mark(state_dir, _CANCELLED_MARKER)
+            with daemon.end_lock:
+                was_live = not _is_terminal(state_dir)
+                _mark(state_dir, _CANCELLED_MARKER)
             daemon.registry.note_change(resolved)
             self._wake_on_end(resolved, dirs, state_dir, was_live, cancelled=True)
             self._json(200, {"ok": True})
@@ -913,6 +928,11 @@ def _make_handler(daemon: Daemon):
             """
             for other_sid, other_dirs in daemon.registry.find(cwd=cwd, kind=kind):
                 if other_sid == sid:
+                    continue
+                if _is_terminal(Path(other_dirs["state_dir"])):
+                    # Ended already. Marking it again would call a cancelled
+                    # session finished, bring back the folder of a deleted
+                    # one, and restart its retention clock.
                     continue
                 _mark(Path(other_dirs["state_dir"]), _FINISHED_MARKER)
                 daemon.registry.note_change(other_sid)
@@ -1239,9 +1259,10 @@ def _make_handler(daemon: Daemon):
                 self._text(403, "root must be inside the session's cwd")
                 return
             base = paths.base_of(dirs)
-            mounts = _read_mounts(base)
-            mounts[name] = str(root)
-            _write_mounts(base, mounts)
+            with daemon.mounts_lock:
+                mounts = _read_mounts(base)
+                mounts[name] = str(root)
+                _write_mounts(base, mounts)
             self._json(200, {"name": name, "url": "mounts/%s/" % name})
 
         def _get_mount(self, dirs: dict, name: str, relpath: str) -> None:

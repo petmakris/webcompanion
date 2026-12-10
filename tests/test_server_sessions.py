@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+from pathlib import Path
 
 from webcompanion import CONTRACT, __version__
 from webcompanion import cleanup
@@ -458,3 +459,68 @@ def test_an_empty_root_refuses_every_code_anchor(tmp_path):
         resolved = anchors.resolve_all(body, root)
         assert resolved and resolved[0]["status"] == "refused"
         assert "no workspace root" in resolved[0]["message"]
+
+
+# ── ending a session ─────────────────────────────────────────────────────
+
+def test_supersede_leaves_a_session_that_already_ended_as_it_was(daemon, call):
+    """Marking it again called a cancelled session finished, and restarted the
+    retention clock of every old session at each new push."""
+    _, cancelled = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p"})
+    _, finished = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p"})
+    call("POST", f"/s/{cancelled['sid']}/api/cancel")
+    call("POST", f"/s/{finished['sid']}/api/finish")
+    marker = Path(daemon.registry.lookup(finished["sid"])["state_dir"]) / "finished"
+    before = marker.stat().st_mtime_ns, marker.stat().st_ino
+
+    call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p", "supersede": True})
+
+    assert call("GET", f"/s/{cancelled['sid']}/poll")[1]["finished"] is False
+    assert (marker.stat().st_mtime_ns, marker.stat().st_ino) == before
+
+
+def test_two_pages_ending_a_session_at_once_wake_claude_once(daemon, call, monkeypatch):
+    from webcompanion import server, wake
+    woken = []
+    monkeypatch.setattr(wake, "send", lambda *a, **kw: woken.append(kw["what"]))
+    _, s = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p",
+                                          "claude_session_id": "0000aaaa-0000"})
+    real = server._is_terminal
+
+    def slow(state_dir):
+        answer = real(state_dir)
+        threading.Event().wait(0.3)
+        return answer
+    monkeypatch.setattr(server, "_is_terminal", slow)
+    ts = [threading.Thread(target=call, args=("POST", f"/s/{s['sid']}/api/{verb}"))
+          for verb in ("finish", "cancel")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert len(woken) == 1, woken
+
+
+def test_a_marker_file_that_is_not_text_reads_as_no_watcher(daemon, call):
+    _, s = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p"})
+    state_dir = Path(daemon.registry.lookup(s["sid"])["state_dir"])
+    (state_dir / "watcher_heartbeat").write_bytes(b"\xff\xfe\x00")
+    status, poll = call("GET", f"/s/{s['sid']}/poll")
+    assert status == 200 and poll["watcher_seen_at"] is None
+
+
+def test_the_daemon_boots_when_the_registry_cannot_be_written(tmp_path, monkeypatch):
+    """A full disk: the same rule as the startup sweep. A daemon that cannot
+    write is better than launchd starting one that dies, for ever."""
+    def full(self):
+        raise OSError(28, "No space left on device")
+    cfg = Config(port=0, token=mint_token(), bind="127.0.0.1", workspace_root=tmp_path / "ws")
+    d = Daemon(cfg, state_root=tmp_path / "state")
+    monkeypatch.setattr(type(d.registry), "persist", full)
+    d.start()
+    try:
+        assert raw_call(d, "GET", "/health")[0] == 200
+        marker = json.loads((tmp_path / "state" / "startup_sweep_failed.json").read_text())
+        assert "No space left" in marker["error"]
+    finally:
+        d.stop()

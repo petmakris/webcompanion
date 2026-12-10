@@ -143,3 +143,28 @@ def test_a_mount_survives_a_daemon_restart(tmp_path):
         assert raw_call(d2, "GET", f"/s/{s['sid']}/mounts/deck-1/index.html") == (200, "<p>deck</p>")
     finally:
         d2.stop()
+
+
+def test_two_mounts_registered_at_once_are_both_kept(tmp_path, call, monkeypatch):
+    import threading
+    import time
+
+    from webcompanion import server
+    proj = _project(tmp_path)
+    s = _session(call, proj)
+    read = server._read_mounts
+
+    def slow(base):
+        mounts = read(base)
+        time.sleep(0.3)
+        return mounts
+    monkeypatch.setattr(server, "_read_mounts", slow)
+    ts = [threading.Thread(target=call, args=(
+        "POST", f"/s/{s['sid']}/api/mounts", {"name": n, "root": str(proj / "deck")}))
+        for n in ("one", "two")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    for n in ("one", "two"):
+        assert call("GET", f"/s/{s['sid']}/mounts/{n}/index.html")[0] == 200, n
