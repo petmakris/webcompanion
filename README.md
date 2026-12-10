@@ -138,15 +138,22 @@ package is importable without a pip install of its own:
 
 ```python
 # /// script
-# dependencies = ["webcompanion>=1.1"]
+# dependencies = ["webcompanion>=1.2"]
 # ///
 from webcompanion import api as wc
 
 row = wc.create_or_attach("annotate", "/path/to/repo")
 ```
 
-Run it with `uv run --script skill.py`, or `uv run --with 'webcompanion>=1.1' python -m module`.
+Run it with `uv run --script skill.py`, or `uv run --with 'webcompanion>=1.2' python -m module`.
 Every failure is a `wc.DaemonError`; `wc.run_cli` prints one line and returns exit code 1.
+
+Since 1.2 the package also carries what several skills share, so none reaches into another's folder:
+`webcompanion.visuals` (maps, lane sequences, flowcharts, bars and graphs drawn as SVG), `webcompanion.canvas`
+(the screenshot-canvas engine), `webcompanion.spotlight` (a spotlight spec's checks), `webcompanion.shared` (page
+files: stylesheets, fonts, `wc-boot.js`, the drawing pad) and `webcompanion.testing`. The daemon serves any file of
+`webcompanion.shared` under `/s/{sid}/assets/<name>` when the session's own static folder has none. See
+[`docs/waking-a-session.md`](https://github.com/petmakris/webcompanion/blob/main/docs/waking-a-session.md) for how a skill that waits on a page is woken.
 
 ## Commands
 

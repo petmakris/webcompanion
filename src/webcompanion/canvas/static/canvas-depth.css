@@ -1,0 +1,159 @@
+/* Depth mode (canvas-depth.js): frames inside frames, read by zooming. Every frame is one flat element, FRAME_W local
+   pixels wide, drawn at its own screen scale by a transform the script writes; so every size below is a LOCAL size and
+   it is the scale that makes it read. A tier is `data-tier` on the frame itself: sil (a tinted block), 0 (bar, glyph, title),
+   1 (adds the summary and the tone word) and 2 (adds the proof). Colours are the page's own, in light and dark; a tone is
+   --st with its soft ground --st-bg (the state classes of canvas-nodes.css). Sans for words, mono for code. */
+.canvas .depth { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.depth .dn { position: absolute; left: 0; top: 0; transform-origin: 0 0; contain: layout paint; pointer-events: auto; cursor: pointer;
+  border-radius: 30px; overflow: hidden; color: var(--text); font-size: 28px; line-height: 1.4; outline: none; display: none;
+  border: 3px solid color-mix(in srgb, var(--edge) 55%, transparent); box-shadow: 0 2px 4px rgba(15, 29, 48, .07), 0 14px 30px rgba(15, 29, 48, .10);
+  transition: background-color .28s ease, border-color .28s ease; user-select: text; -webkit-user-select: text; }
+.depth.moving .dn { will-change: transform; }
+.depth .dn.leaf { background: var(--panel); }
+.depth .dn.group { background: var(--group); }
+.depth .dn.group.d1 { background: color-mix(in srgb, var(--group) 52%, var(--panel)); }
+.depth .dn.t-neutral { --st: var(--edge); --st-bg: color-mix(in srgb, var(--group) 70%, var(--panel)); }
+.depth .dn:focus-visible { outline: 8px solid var(--accent); outline-offset: 6px; }
+.depth .dn.hit { animation: dn-hit 1.6s ease-out forwards; }
+@keyframes dn-hit { 0% { outline: 12px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: 8px; }
+  100% { outline: 12px solid transparent; outline-offset: 8px; } }
+.dn a { color: inherit; text-decoration: none; }
+
+/* (A leaf's region follows its header in the flow, so the header's real height decides where the proof starts.) */
+/* The tone: a bar down the left edge, in the tone's colour. A leaf that is still open also has a dashed inner line. */
+.dn-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 14px; background: var(--st); opacity: .92; }
+.dn.t-neutral .dn-bar { opacity: .5; }
+.dn.leaf.t-open::after { content: ""; position: absolute; inset: 12px 12px 12px 26px; border: 3px dashed color-mix(in srgb, var(--st) 62%, transparent);
+  border-radius: 20px; pointer-events: none; }
+
+/* The header: a kicker line (glyph, tone word, count), the title that states the claim, the summary. */
+.dn-head { position: absolute; left: 58px; right: 44px; top: 35px; }
+.depth .dn.on { display: block; }
+.depth .dn.leaf.on { display: flex; flex-direction: column; }
+.dn.leaf .dn-head { position: relative; left: auto; right: auto; top: auto; margin: 35px 44px 0 58px; flex: none; }
+.dn-kick { zoom: var(--bk, 1); display: flex; align-items: center; gap: 16px; height: 44px; margin-bottom: 14px; }
+.dn-gl { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: var(--st-bg); color: color-mix(in srgb, var(--st) 70%, var(--text)); flex: none; }
+.dn-g { width: 26px; height: 26px; }
+.dn-tone { font-size: 30px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; line-height: 44px; color: color-mix(in srgb, var(--st) 56%, var(--text)); }
+.dn-badge { margin-left: auto; white-space: nowrap; font-size: 30px; font-weight: 650; line-height: 44px; padding: 0 20px; border-radius: 999px; color: var(--n-muted); font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--text) 7%, transparent); }
+.dn-badge i { font-style: normal; font-size: .8em; }
+.dn-title { zoom: var(--bt, 1); margin: 0; font-size: 52px; line-height: 1.16; font-weight: 700; letter-spacing: -.022em; text-wrap: balance; overflow-wrap: anywhere; }
+.dn-sum { zoom: var(--bs, 1); margin: 16px 0 0; font-size: 28px; line-height: 1.4; color: var(--n-muted); }
+
+/* A long title or summary stops at a readable line once the frame is open; a card (below) uses its whole width. */
+.dn[data-tier="2"] .dn-title, .dn[data-tier="2"] .dn-sum { max-width: 1180px; }
+.b-text, .b-bul { max-width: 1040px; }
+
+/* A card's pips: one small square per child in the child's tone, standing in for the frames inside until they would read. */
+.dn-pips { display: none; position: absolute; left: 58px; right: 44px; bottom: 30px; zoom: var(--bt, 1); gap: 10px; flex-wrap: wrap; }
+.dn.group[data-tier="0"] .dn-pips, .dn.group[data-tier="1"] .dn-pips { display: flex; }
+.dn-pips i { width: 34px; height: 12px; border-radius: 6px; background: var(--st, var(--edge)); opacity: .85; }
+/* Under the summary of a card with room: the titles of what is inside, one line each, a dot in the tone. */
+.dn-outline { display: none; list-style: none; margin: 20px 0 0; padding: 0; zoom: var(--bs, 1); }
+.dn[data-ol][data-tier="1"] .dn-outline { display: block; }
+.dn[data-ol][data-tier="1"] .dn-pips { display: none; }
+.dn-outline li { display: flex; align-items: center; gap: 14px; height: 38px; margin-top: 10px; font-size: 27px; line-height: 38px; color: var(--n-muted); }
+.dn-outline li i { flex: none; width: 14px; height: 14px; border-radius: 50%; background: var(--st, var(--edge)); }
+.dn-outline li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dn-pips i.t-neutral { --st: var(--edge); opacity: .6; }
+
+/* What each tier shows. Content fades; the frame itself never moves. */
+.dn-head, .dn-bar, .dn-kick > *, .dn-sum, .dn-region { transition: opacity .26s ease, visibility 0s; }
+.dn.group[data-tier="2"] .dn-head, .dn.group[data-tier="2"] .dn-band { opacity: var(--fade, 1); }
+.dn[data-tier="sil"] { background: color-mix(in srgb, var(--st, var(--edge)) 46%, var(--panel)); border-color: transparent; box-shadow: none; }
+.dn.t-neutral[data-tier="sil"] { background: color-mix(in srgb, var(--edge) 38%, var(--panel)); }
+.dn[data-tier="sil"] .dn-head, .dn[data-tier="sil"] .dn-bar, .dn[data-tier="sil"] .dn-region, .dn[data-tier="sil"]::after { opacity: 0; visibility: hidden; transition: opacity .2s ease, visibility 0s .2s; }
+.dn[data-tier="0"] .dn-tone, .dn[data-tier="0"] .dn-badge, .dn[data-tier="0"] .dn-sum, .dn[data-tier="0"] .dn-region { opacity: 0; visibility: hidden; transition: opacity .2s ease, visibility 0s .2s; }
+.dn[data-tier="1"] .dn-region { opacity: 0; visibility: hidden; transition: opacity .2s ease, visibility 0s .2s; }
+.dn.leaf[data-tier="1"] .dn-body > * { visibility: hidden; }
+/* At tier 1 a leaf hints at the proof below: quiet bars where the blocks will be. */
+.dn.leaf[data-tier="1"] .dn-body { opacity: 1; visibility: visible; }
+.dn.leaf[data-tier="1"] .dn-body { overflow: hidden; }
+.dn.leaf[data-tier="1"] .dn-body::before { content: ""; display: block; height: 190px; max-height: 100%; opacity: .75; border-radius: 12px;
+  background: linear-gradient(var(--ghost), var(--ghost)) 0 0 / 100% 24px no-repeat, linear-gradient(var(--ghost), var(--ghost)) 0 52px / 82% 24px no-repeat,
+    linear-gradient(var(--ghost), var(--ghost)) 0 104px / 61% 24px no-repeat; }
+.dn { --ghost: color-mix(in srgb, var(--text) 9%, transparent); }
+
+/* The region under the header: a leaf's blocks, or a container's overview band. */
+.dn-region { display: flex; flex-direction: column; gap: 26px; }
+.dn.group .dn-region { position: absolute; left: 58px; right: 44px; }
+.dn.leaf .dn-region { flex: 1 1 auto; min-height: 0; margin: 48px 44px 40px 58px; }
+.dn .blk > .b-src { margin: 12px 0 0; }
+.b-src { font-size: 22px; line-height: 1.4; color: var(--n-muted); }
+.b-src span { font-weight: 700; letter-spacing: .06em; text-transform: uppercase; font-size: 20px; margin-right: .3em; }
+
+.b-text { margin: 0; font-size: 28px; line-height: 1.45; }
+.b-bul { margin: 0; padding: 0; list-style: none; }
+.b-bul li { position: relative; padding-left: 40px; margin-bottom: 12px; font-size: 28px; line-height: 1.4; }
+.b-bul li::before { content: ""; position: absolute; left: 8px; top: .56em; width: 12px; height: 12px; border-radius: 50%; background: var(--st, var(--accent)); }
+
+/* Code, in the nodes' painted panel at the depth's own sizes: 20 px mono, up to 70 characters on a row. */
+.dn .b-code { margin: 0 -24px; }
+.dn .n-code { border-radius: 18px; }
+.dn .code-head { height: 52px; padding: 0 20px; gap: 14px; font-size: 20px; }
+.dn .code-dots { gap: 8px; }
+.dn .code-dots i { width: 12px; height: 12px; }
+.dn .code-file { display: inline-flex; align-items: center; gap: 10px; min-width: 0; flex: 1; color: #c9d1d9; }
+.dn a.code-file:hover { color: #79c0ff; }
+.dn .code-title { font-size: 20px; }
+.dn .code-lang { font-size: 20px; padding: 3px 12px; border-radius: 8px; }
+.dn .code-body { font-size: 20px; line-height: 1.6; padding: 11px 0; }
+.dn .cl { grid-template-columns: 2.6em .8em minmax(0, 1fr); padding-right: 16px; }
+.dn .cn { padding-right: 6px; }
+.dn .ct { margin-left: 6px; }
+.dn .n-code figcaption { font-size: 22px; padding: 12px 20px; line-height: 1.4; }
+.dn .n-code .c-ext { width: 20px; height: 20px; }
+.dn .code-file .n-g { width: 22px; height: 22px; }
+
+/* Chips and the links that fly to another frame. */
+.dn .b-chips { gap: 14px; flex-wrap: wrap; }
+.dn .n-chip { height: 56px; font-size: 22px; border-radius: 16px; padding: 0 20px; max-width: 100%; }
+.dn .c-sub { font-size: 20px; }
+.dn .n-chip .c-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.dn-refs { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 26px; }
+.dn-refs-k { font-size: 20px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--n-muted); margin-right: 8px; }
+.dn .dn-ref { height: 48px; font-size: 22px; }
+.dn .dn-ref .c-label { max-width: 470px; }
+
+/* Status rows. */
+.dn .b-status { font-size: 26px; }
+.dn .b-status h4 { display: none; }
+.dn .b-status .n-status li { padding: 12px 0; line-height: 1.35; grid-template-columns: 38px 1fr; gap: 0 16px; }
+.dn .b-status .n-status li:first-child { padding-top: 0; }
+.dn .b-status .s-mark { width: 38px; height: 38px; }
+.dn .b-status .s-mark .n-g { width: 22px; height: 22px; }
+.dn .b-status .s-note { font-size: 22px; }
+
+/* A table, a figure, a quote. */
+.b-table { width: calc(100% + 36px); margin-left: -18px; border-collapse: collapse; font-size: 24px; line-height: 1.4; table-layout: fixed; }
+.b-table th { height: 56px; padding: 0 18px 12px; text-align: left; vertical-align: bottom; font-size: 20px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--n-muted); }
+.b-table td { padding: 12px 18px; vertical-align: top; border-top: 1px solid var(--n-hair); overflow-wrap: anywhere; }
+.dn a.b-go { color: var(--accent); text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.b-fig { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 18px; }
+.b-fig-v { font-size: 88px; line-height: 104px; font-weight: 700; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.b-fig-v.words { font-size: 60px; letter-spacing: -.02em; }
+.b-fig-u { font-size: 30px; font-weight: 600; color: var(--n-muted); }
+.b-fig-l { flex-basis: 100%; margin: 6px 0 0; font-size: 26px; line-height: 1.35; color: var(--n-muted); }
+.b-quote { margin: 0; padding: 10px 0 0 28px; border-left: 6px solid var(--st, var(--accent)); border-radius: 3px; }
+.b-quote p { margin: 0; font-size: 32px; line-height: 1.4; font-weight: 500; letter-spacing: -.005em; }
+.b-quote footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 14px; min-height: 36px; font-size: 22px; line-height: 1.4; color: var(--n-muted); }
+.b-quote footer b { color: var(--text); font-weight: 650; }
+.dn .b-src-link { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); font-weight: 600; text-decoration: underline; text-underline-offset: 5px; text-decoration-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.b-svg svg { display: block; width: 100%; height: auto; max-height: 520px; }
+
+/* The breadcrumb under the toolbar: where you are, a click flies back there. */
+.crumbs { display: flex; align-items: center; gap: 2px; height: 34px; padding: 0 10px; background: var(--panel); border-bottom: 1px solid var(--line);
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none; white-space: nowrap; }
+.crumbs::-webkit-scrollbar { display: none; }
+.crumb { font: inherit; font-size: 13px; color: var(--muted); background: transparent; border: 0; border-radius: 6px; height: 26px; padding: 0 8px; max-width: 260px;
+  overflow: hidden; text-overflow: ellipsis; cursor: pointer; flex: 0 1 auto; }
+.crumb:hover { color: var(--text); background: var(--group); }
+.crumb.here { color: var(--text); font-weight: 650; }
+.crumb-sep { color: var(--line); font-size: 15px; flex: none; }
+@media (max-width: 600px) { .crumb { max-width: 160px; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .dn, .dn-head, .dn-bar, .dn-kick > *, .dn-sum, .dn-region { transition: none; }
+  .depth .dn.hit { animation: none; outline: 8px solid color-mix(in srgb, var(--accent) 50%, transparent); }
+}

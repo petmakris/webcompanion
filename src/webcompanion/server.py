@@ -1139,6 +1139,8 @@ def _make_handler(daemon: Daemon):
             # from a cache -- see the comment in _register_assets.
             info = _read_asset_root(paths.base_of(dirs))
             if info is None:
+                if self._get_shared_asset(relpath):
+                    return
                 self._text(404, "no renderer registered for this session")
                 return
             root = Path(info["root"])
@@ -1157,11 +1159,33 @@ def _make_handler(daemon: Daemon):
                 self._text(403, "forbidden")
                 return
             if not target.is_file():
+                if self._get_shared_asset(relpath):
+                    return
                 self._text(404, "no such asset")
                 return
             if target.suffix in (".html", ".htm"):
                 return self._serve_html(target)
             self._serve_file(target)
+
+        def _get_shared_asset(self, relpath: str) -> bool:
+            """Serve `relpath` from the page files the package itself carries (`webcompanion.shared`) and
+            answer True, or answer nothing and return False. A session's own file always wins, so a skill
+            keeps its relative links and carries no copy of fonts, `vz.css` or `wc-boot.js`."""
+            parts = relpath.split("/")
+            if not parts or any(p in ("", ".", "..") or p.startswith(".") or "\\" in p or "\0" in p for p in parts):
+                return False
+            # Chained joinpath, as _static_file: the service's zipapp hands out a zipfile.Path.
+            res = files("webcompanion").joinpath("shared").joinpath("static")
+            for p in parts:
+                res = res.joinpath(p)
+            try:
+                with as_file(res) as path:
+                    if not path.is_file():
+                        return False
+                    self._serve_file(path)
+                    return True
+            except (OSError, ValueError):
+                return False
 
         def _serve_html(self, path: Path) -> None:
             # With the icon, and never from the browser's cache: with no cache header Chrome kept a copy from

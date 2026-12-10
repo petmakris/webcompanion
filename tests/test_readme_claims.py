@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 import webcompanion
 
 README = Path(__file__).resolve().parents[1] / "README.md"
@@ -201,7 +203,7 @@ def test_the_sdist_ships_the_contract_document():
 
 def test_the_package_declares_where_it_lives():
     """Without [project.urls] the PyPI page has no links at all."""
-    import tomllib
+    tomllib = pytest.importorskip("tomllib")  # 3.11+; the release workflow checks the same on 3.13
 
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     with pyproject.open("rb") as f:

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.0
+
+- Shared code that several Claude Code skills used to reach for in each other's folders now ships in the
+  package, so a skill imports or loads it and no skill reaches into another's folder:
+  - `webcompanion.visuals`: the drawing code (maps, lane sequences, flowcharts, bars, graphs) with ELK and the font metrics.
+  - `webcompanion.canvas`: the canvas engine (build, check, the depth documents) and its page files.
+  - `webcompanion.spotlight`: a spotlight's spec checks and normal form.
+  - `webcompanion.shared`: the page files (`vz.css`, fonts, `wc-boot.js` and the rest). The daemon serves any of them
+    under `/s/{sid}/assets/<name>` when the session's own static folder has no such file, so a page keeps its
+    relative links. `webcompanion.testing.DOM_SHIM` is the node DOM stand-in the skills' page tests share.
+- `webcompanion.atomic.write_text_atomic` takes `mode` (default owner-only) and `encoding`.
+- CI: the Python 3.9 job runs on `ubuntu-24.04`, since `ubuntu-latest` no longer carries 3.9, and the one test that reads `pyproject.toml` with `tomllib` skips below 3.11.
+
+
 ## 1.1.0
 
 - `webcompanion.api`: the function-style client Claude Code skills use

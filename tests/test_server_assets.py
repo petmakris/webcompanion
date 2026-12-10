@@ -160,3 +160,24 @@ def test_a_session_page_links_a_full_screen_manifest(call):
     assert m["start_url"] == m["scope"] == f"/s/{s['sid']}/"
     assert m["name"] == "Pad"
     assert m["icons"][0]["src"] == "/_wc/icon.png"
+
+
+def test_a_page_file_the_session_lacks_comes_from_the_package(tmp_path, call):
+    """Fonts, vz.css and wc-boot.js are carried by the package: a session's own file wins, any other is served."""
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "vz.css").write_text("/* the session's own */")
+    s = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p", "title": "T"})[1]
+    call("POST", f"/s/{s['sid']}/api/assets", {"static_root": str(bundle)})
+    assert call("GET", f"/s/{s['sid']}/assets/vz.css")[1] == "/* the session's own */"
+    status, body = call("GET", f"/s/{s['sid']}/assets/wc-boot.js")
+    assert status == 200 and body
+    assert call("GET", f"/s/{s['sid']}/assets/vendor/speech-sdk.min.js")[0] == 200
+    assert call("GET", f"/s/{s['sid']}/assets/no-such-file.js")[0] == 404
+    assert call("GET", f"/s/{s['sid']}/assets/../shared/__init__.py")[0] in (403, 404)
+
+
+def test_a_session_with_no_renderer_still_gets_the_package_page_files(call):
+    s = call("POST", "/api/sessions", {"kind": "annotate", "cwd": "/p", "title": "T"})[1]
+    assert call("GET", f"/s/{s['sid']}/assets/vz-reveal.js")[0] == 200
+    assert call("GET", f"/s/{s['sid']}/assets/app.js")[0] == 404

@@ -9,3 +9,7 @@ recursive-include src/webcompanion/static *
 recursive-include src/webcompanion/service *
 include src/webcompanion/py.typed
 recursive-include tests *.py
+recursive-include src/webcompanion/shared *
+recursive-include src/webcompanion/visuals *
+recursive-include src/webcompanion/canvas/static *
+recursive-include src/webcompanion/testing *

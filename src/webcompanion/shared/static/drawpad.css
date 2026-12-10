@@ -1,0 +1,256 @@
+/* The drawing pad (drawpad.js). Generic: it reads the page's colour tokens
+   when they exist and falls back to its own, so any page can load it. The
+   paper is always white, in both themes, because the drawing is exported on
+   white and should look the same while it is made.
+
+   The bar is one line of trays: each group (tools, colours, widths, undo,
+   zoom, the page's own buttons) is a soft tray of borderless icon buttons,
+   and the current choice is lifted out of its tray as a white chip. When the
+   line does not fit, drawpad.js fitBar() folds a tray into one button that
+   shows the current choice and opens the tray below it as a dropdown, then
+   hides the words beside icons (dp-compact), then the zoom (dp-nozoom). */
+
+html.drawpad-open,
+html.drawpad-open body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.drawpad {
+  --dp-bg: var(--surface, #f6f7f9);
+  --dp-fg: var(--text, #2b2f36);
+  --dp-dim: var(--text-dim, #6a707b);
+  --dp-border: var(--border, #dde1e7);
+  --dp-tray: color-mix(in srgb, var(--dp-fg) 7%, var(--dp-bg));
+  --dp-hover: color-mix(in srgb, var(--dp-fg) 12%, var(--dp-bg));
+  --dp-chip: #ffffff;
+  --dp-accent: var(--accent, #0b6bcb);
+  --dp-accent-fg: var(--accent-fg, #ffffff);
+  --dp-chip-shadow: 0 1px 2px rgba(20, 28, 40, 0.16), 0 0 0 0.5px rgba(20, 28, 40, 0.08);
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  flex-direction: column;
+  background: var(--dp-bg);
+  color: var(--dp-fg);
+  font-family: var(--font-prose, "Inter", system-ui, sans-serif);
+  font-size: 14px;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.dp-bar {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  padding-top: max(6px, env(safe-area-inset-top));
+  border-bottom: 1px solid var(--dp-border);
+  background: var(--dp-bg);
+  position: relative;
+  z-index: 1;
+}
+
+.dp-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--dp-tray);
+}
+.dp-group.dp-end { gap: 8px; padding: 0; background: transparent; }
+
+.dp-spacer { flex: 1 1 0; min-width: 0; }
+
+.dp-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--dp-fg);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+.dp-btn svg { width: 21px; height: 21px; }
+.dp-btn:hover:not(:disabled) { background: var(--dp-hover); }
+.dp-btn:disabled { color: var(--dp-dim); opacity: 0.4; cursor: default; }
+.dp-btn[aria-checked="true"],
+.dp-btn[aria-checked="true"]:hover {
+  background: var(--dp-chip);
+  box-shadow: var(--dp-chip-shadow);
+  color: var(--dp-accent);
+}
+.drawpad:focus { outline: none; }
+.dp-btn:focus-visible,
+.dp-swatch:focus-visible,
+.dp-text-btn:focus-visible {
+  outline: 2px solid var(--dp-accent);
+  outline-offset: 2px;
+}
+
+.dp-zoom-label {
+  min-width: 54px;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dp-size span {
+  display: block;
+  width: var(--d);
+  height: var(--d);
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.dp-swatch {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+.dp-swatch:hover { background: var(--dp-hover); }
+.dp-swatch::before {
+  content: "";
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--sw);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.14) inset;
+}
+.dp-swatch[aria-checked="true"],
+.dp-swatch[aria-checked="true"]:hover { background: var(--dp-chip); box-shadow: var(--dp-chip-shadow); }
+.drawpad[data-tool="eraser"] .dp-swatch[aria-checked="true"] { background: transparent; box-shadow: none; }
+
+.dp-text-btn {
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--dp-border);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--dp-fg);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.dp-text-btn:hover:not(:disabled) { background: var(--dp-hover); }
+.dp-primary {
+  background: var(--dp-accent);
+  border-color: var(--dp-accent);
+  color: var(--dp-accent-fg);
+  padding: 0 18px 0 14px;
+}
+.dp-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dp-accent) 88%, #000);
+}
+.dp-text-btn:disabled { opacity: 0.45; cursor: default; }
+.dp-iconword { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+.dp-iconword svg { width: 19px; height: 19px; }
+
+/* A word from the page ("Sent", "nobody listening"): text when there is room,
+   a dot with the word as its title when the bar is compact. */
+.dp-status { color: var(--dp-dim); font-size: 13px; white-space: nowrap; }
+.dp-status:empty { display: none; }
+.drawpad.dp-compact .dp-status {
+  width: 10px; height: 10px; border-radius: 50%; overflow: hidden;
+  font-size: 0; background: #c27c0e;
+}
+
+/* Compact: icons only; nozoom: the zoom tray is gone (a phone). */
+.drawpad.dp-nozoom .dp-fold:has(> .dp-zoom) { display: none; }
+.drawpad.dp-compact .dp-word { display: none; }
+.drawpad.dp-compact .dp-primary { padding: 0; width: 48px; }
+
+/* A folded tray: one button showing the current choice, with a caret. */
+.dp-fold { position: relative; display: flex; }
+.dp-fold > .dp-fold-btn { display: none; }
+.dp-fold.dp-folded { padding: 3px; border-radius: 12px; background: var(--dp-tray); }
+.dp-fold.dp-folded > .dp-fold-btn { display: inline-flex; box-shadow: none; background: transparent; color: var(--dp-fg); }
+.dp-fold.dp-folded > .dp-fold-btn:hover { background: var(--dp-hover); }
+.dp-fold.dp-folded > .dp-group { display: none; }
+.dp-fold.dp-folded > .dp-fold-btn::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 4px;
+  border: 3.5px solid transparent;
+  border-top-color: var(--dp-dim);
+  border-bottom-width: 0;
+}
+.dp-fold.dp-folded.dp-open > .dp-fold-btn { background: var(--dp-chip); box-shadow: var(--dp-chip-shadow); }
+.dp-fold.dp-folded.dp-open > .dp-group {
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  box-shadow: 0 10px 28px rgba(20, 28, 40, 0.18), 0 0 0 1px rgba(20, 28, 40, 0.06);
+  background: var(--dp-bg);
+}
+.dp-fold.dp-fold-row.dp-folded.dp-open > .dp-group { flex-direction: row; }
+
+.dw-thumbs { display: flex; gap: 6px; align-items: center; }
+
+.dp-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: #ffffff;
+  touch-action: none;
+  cursor: crosshair;
+}
+.drawpad[data-tool="eraser"] .dp-stage { cursor: cell; }
+.drawpad.dp-grab .dp-stage { cursor: grab; }
+
+.dp-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.dp-hint {
+  position: absolute;
+  left: 50%;
+  top: 40%;
+  transform: translate(-50%, -50%);
+  max-width: calc(100% - 32px);
+  text-align: center;
+  color: #676a72;
+  font-size: 15px;
+  pointer-events: none;
+}
+.dp-hint[hidden] { display: none; }
+
+/* A phone: tighter trays, same 40 px tap targets. */
+@media (max-width: 560px) {
+  .dp-bar { gap: 4px; padding-left: 6px; padding-right: 6px; }
+  .dp-group { padding: 2px; }
+  .dp-btn { min-width: 40px; padding: 0 4px; }
+  .dp-zoom-label { min-width: 48px; }
+  .dp-fold.dp-folded { padding: 2px; }
+}
