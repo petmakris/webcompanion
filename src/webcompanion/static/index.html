@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -97,6 +97,7 @@ const CONTRACT = "X-WebCompanion-Contract";
 const view = document.getElementById("view");
 const sub = document.getElementById("sub");
 let rows = [];
+let lastDrawn = null;
 
 // ── Owner token ────────────────────────────────────────────────────────
 // /api/sessions is owner-gated even for reads -- it names every workspace
@@ -111,18 +112,24 @@ let rows = [];
 // so a "#k=..." link never gets misread as a kind name.
 const TOKEN_HEADER = "X-WebCompanion-Token";
 const TOKEN_KEY = "webcompanion.token." + window.location.host;
-const token = (() => {
+let token = "";
+function takeToken() {
   const m = /(?:^|[#&])k=([^&]+)/.exec(window.location.hash || "");
   if (m) {
-    const t = decodeURIComponent(m[1]);
+    const t = decoded(m[1]);
     try { sessionStorage.setItem(TOKEN_KEY, t); } catch (_) {}
     try {
       history.replaceState(null, "", window.location.pathname + window.location.search);
     } catch (_) {}
-    return t;
+    token = t;
+    return true;
   }
-  try { return sessionStorage.getItem(TOKEN_KEY) || ""; } catch (_) { return ""; }
-})();
+  try { token = sessionStorage.getItem(TOKEN_KEY) || token; } catch (_) {}
+  return false;
+}
+// A stray % in a pasted link is not an encoding, and must not stop the page.
+function decoded(s) { try { return decodeURIComponent(s); } catch (_) { return s; } }
+takeToken();
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -237,7 +244,7 @@ function renderKind(kind) {
 }
 
 function route() {
-  const kind = decodeURIComponent((location.hash || "").replace(/^#/, ""));
+  const kind = decoded((location.hash || "").replace(/^#/, ""));
   // An unknown kind falls back to the index rather than an empty page: the hash
   // is a bookmark somebody kept, and a kind can be gone by the time it is opened.
   if (kind && byKind().has(kind)) renderKind(kind);
@@ -251,17 +258,27 @@ async function refresh() {
     const res = await fetch("/api/sessions?scope=all", { headers });
     if (res.status === 403) {
       sub.textContent = "this listing is for the owner of this daemon";
+      lastDrawn = null;
       return;
     }
     if (!res.ok) throw new Error(res.status);
-    rows = await res.json();
+    const now = await res.json();
+    // Drawn again only when something to draw changed, with the focus put back on the link it was on: the
+    // list is rebuilt whole, and a reader going through it with Tab would be thrown to the top every 5 seconds.
+    const drawn = JSON.stringify([now, now.map(isWatched)]);
+    rows = now;
+    if (drawn === lastDrawn) return;
+    const href = view.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
     route();
+    lastDrawn = drawn;
+    if (href) [...view.querySelectorAll("a")].find((a) => a.getAttribute("href") === href)?.focus();
   } catch (e) {
     sub.textContent = "could not reach the daemon";
+    lastDrawn = null;
   }
 }
 
-window.addEventListener("hashchange", route);
+window.addEventListener("hashchange", () => { if (takeToken()) refresh(); else route(); });
 refresh();
 // A poll, not a stream. The session LIST changes when a session is created or
 // ends — a handful of times an hour — and a per-session SSE connection for each
