@@ -75,3 +75,9 @@ def test_whole_page_draws_each_board_as_tall_as_its_whole_image():
     assert got["false"] == [[w, 400, 400], [w, 400, 400]]
     tall = round(400 * 390 / 844 * 3000 / 390)
     assert got["true"] == [[w, tall, tall], [w, 400, 400]]  # same width; the long page runs its full length
+
+
+def test_the_switch_reads_a_canvas_with_no_shots():
+    """A canvas of nodes, a depth outline or a brief has no boards or shots: the toolbar must not read them (1.5.3)."""
+    js = (STATIC / "canvas-chrome.js").read_text()
+    assert "(D.groups || []).some(function (g) { return (g.boards || []).some(function (b) { return (b.shots || []).some(" in js

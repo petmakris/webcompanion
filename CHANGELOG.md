@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.3
+
+- 1.5.2's toolbar broke on a canvas with no shots (nodes, a depth outline, a brief): the First screen / Whole page switch
+  read their boards' shots. It reads none now.
+
 ## 1.5.2
 
 - A canvas has a First screen / Whole page switch in its toolbar whenever a shot is taller than its first screen. Whole page

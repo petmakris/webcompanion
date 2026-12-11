@@ -62,7 +62,8 @@
   }
 
   // First screen or Whole page, when a shot is taller than its first screen (canvas-page.js setFit).
-  var tall = D.groups.some(function (g) { return g.boards.some(function (b) { return b.shots.some(function (x) { return x.fullThumbs; }); }); });
+  // A canvas of nodes, a depth outline or a brief may have no groups, boards or shots.
+  var tall = (D.groups || []).some(function (g) { return (g.boards || []).some(function (b) { return (b.shots || []).some(function (x) { return x.fullThumbs; }); }); });
   var fseg = tall ? '<span class="seg seg-fit" role="group" aria-label="Height">' +
     btn('data-fit="screen" aria-pressed="false"', 'screen', 'First screen: each shot cut at its window\'s height') +
     btn('data-fit="page" aria-pressed="false"', 'page', 'Whole page: each shot at its full length') + '</span>' : '';

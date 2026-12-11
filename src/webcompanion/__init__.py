@@ -7,7 +7,7 @@ replaced.
 """
 from __future__ import annotations
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"
 
 # The HTTP contract version. Bumped ONLY on a breaking change to routes or
 # payload shapes. Clients send it in X-WebCompanion-Contract; a mismatch is
