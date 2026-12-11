@@ -257,9 +257,10 @@ def stop_on_signals() -> None:
 
 
 def watch_session(sid: str, kind: str, state: Path, session_id: str, attach_cmd: str, superseded: str,
-                  dirs_of=session_dirs) -> int:
+                  dirs_of=None) -> int:
     """`webcompanion watch` for the session, its lines passed through, ended with `<superseded> by=<id>` once another
     Claude session attaches. The canvas's Claude pill follows it."""
+    dirs_of = dirs_of or (lambda s: session_dirs(s))  # looked up at call time, not when this was defined
     stop_on_signals()
     wcbin = shutil.which("webcompanion") or str(Path.home() / ".local" / "bin" / "webcompanion")
     child = subprocess.Popen([wcbin, "watch", "--kind", kind, "--sid", sid], stdout=sys.stdout)

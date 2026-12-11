@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.5.0
+## 1.5.1
+
+1.5.0 was tagged but never published: one of its tests read this machine's real sessions and failed in the release build.
 
 Any canvas can be answered, not only a journey's:
 
