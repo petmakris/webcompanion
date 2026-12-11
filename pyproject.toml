@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "webcompanion"
-version = "1.5.3"
+version = "1.6.0"
 description = "A local always-on companion server: addressable items, comment threads, and an event queue."
 readme = "README.md"
 requires-python = ">=3.9"

@@ -40,7 +40,7 @@ document.getElementById('theme').addEventListener('click', function () {
 });
 
 // Filled in by the comments script, when the page has one.
-var hooks = { measured: null, render: null, click: null, key: null, extent: null, bounds: null, lod: null, go: null, showsNodes: null, first: null, range: null, path: null, user: null };
+var hooks = { grid: null, comments: null, measured: null, render: null, click: null, key: null, extent: null, bounds: null, lod: null, go: null, showsNodes: null, first: null, range: null, path: null, user: null };
 
 var canvas = document.getElementById('canvas'), world = document.getElementById('world');
 var layer = document.getElementById('labels'), zoomLabel = document.getElementById('zoom-label');
@@ -75,7 +75,17 @@ DATA.groups.forEach(function (g, gi) {
       '<button type="button" class="rerun" data-rerun="' + esc(g.id) + '" title="Run this feature again and publish its boards">Re-run</button>' : '');
   var lbl = el('div', 'lbl lbl-row', head);
   layer.appendChild(lbl);
-  groupEls.push({ g: g, bg: bg, lbl: lbl, id: 'c-' + (gi + 1) });
+  // A collapsed section shows a strip of its first boards, small: what is in it without opening it.
+  var strip = bg.appendChild(el('div', 'fold-strip'));
+  g.boards.slice(0, 8).forEach(function (b) {
+    var t = b.shots[0] && b.shots[0].thumbs && b.shots[0].thumbs[0];
+    if (!t) return;
+    var im = strip.appendChild(el('img'));
+    im.alt = '';
+    im.draggable = false;
+    im.setAttribute('data-src', t);
+  });
+  groupEls.push({ g: g, bg: bg, lbl: lbl, strip: strip, id: 'c-' + (gi + 1) });
   g.boards.forEach(function (b, bi) {
     var chg = changeOf(b);
     var fig = el('figure', 'board' + (b.status === 'failure' ? ' failure' : '') + (chg ? ' chg chg-' + chg : ''));
@@ -176,7 +186,7 @@ function isFolded(gi) { return !!folded[groupKey(gi)]; }
 function relayout() {
   var sp = M.spacing(DATA.height);
   layout = M.layoutCanvas(DATA.groups, isShown, { height: DATA.height, captionH: DATA.captionH || 0, keep: changedOnly ? keepChanged : null, whole: whole,
-    folded: isFolded, foldH: 0, boardGap: sp.boardGap, rowGap: sp.rowGap, groupGap: sp.groupGap });
+    folded: isFolded, foldH: Math.round(DATA.height * 0.22), boardGap: sp.boardGap, rowGap: sp.rowGap, groupGap: sp.groupGap });
   // A canvas of nodes (canvas-nodes.js) has the nodes' extent for its surface.
   if ((DATA.nodes || DATA.depth) && hooks.extent) { var ex = hooks.extent(); layout.w = ex.w; layout.h = ex.h; }
   if (emptyNote) emptyNote.hidden = !(changedOnly && !layout.groups.length);
@@ -191,6 +201,10 @@ function relayout() {
     ge.bg.style.display = '';
     // Room above the first line for its board titles, as a Figma section has.
     ge.bg.style.cssText = 'left:' + (lg.x - pad) + 'px;top:' + (lg.y - pad - 24) + 'px;width:' + (lg.w + pad * 2) + 'px;height:' + (lg.h + pad * 2 + 24) + 'px';
+    if (lg.folded) {
+      ge.strip.style.cssText = 'left:' + pad + 'px;top:' + (pad + 24) + 'px;width:' + lg.w + 'px;height:' + lg.h + 'px;gap:' + Math.round(lg.h * 0.12) + 'px';
+      ge.strip.querySelectorAll('img:not([src])').forEach(function (im) { im.src = im.getAttribute('data-src'); });
+    }
     lg.boards.forEach(function (lb) {
       var bo = boardEls.filter(function (x) { return x.g === lg.i && x.b === lb.i; })[0];
       bo.box = { x: lb.x, y: lb.y, w: lb.w, h: lb.h };
@@ -225,6 +239,7 @@ function relayout() {
   });
   world.style.width = layout.w + 'px';
   world.style.height = layout.h + 'px';
+  if (hooks.grid) hooks.grid(layout);
   labelsOff();
   if (hooks.measured) hooks.measured();
 }
@@ -295,7 +310,8 @@ function render() {
     on = near && sw >= 64;
     if (on) {
       titles = true;
-      o.lbl.style.transform = 'translate(' + sx + 'px,' + (sy - 20) + 'px)';
+      // Its foot 4 px above the board: a long title wraps upwards, onto a second line at most.
+      o.lbl.style.transform = 'translate(' + sx + 'px,' + (sy - 4) + 'px) translateY(-100%)';
       // Never wider than its first shot (a second one has its own label), as Figma cuts a frame's name.
       var firstShot = o.shots.filter(function (so) { return !!so.box; })[0];
       o.lbl.style.maxWidth = (shown === 'all' && o.shots.length > 1 && firstShot ? firstShot.box.w * z - 6 : sw) + 'px';

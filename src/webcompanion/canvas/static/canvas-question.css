@@ -1,0 +1,27 @@
+/* A question's compare grid (canvas-question.js): drawn on the surface, so it
+   zooms with the boards; --u is a 45th of the narrowest column. */
+.q { position: absolute; }
+.q-ask { position: absolute; left: 0; right: 0; top: 0; font-size: calc(var(--u) * 3.4); line-height: 1.25; font-weight: 700;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.q-opt { position: absolute; top: calc(var(--u) * 9); display: flex; flex-direction: column; gap: calc(var(--u) * .8); }
+.q-name { font-size: calc(var(--u) * 2.6); line-height: 1.25; font-weight: 700; color: var(--text); }
+.q-why { font-size: calc(var(--u) * 1.8); line-height: 1.35; color: var(--muted);
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+.q-tag { font-size: .7em; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; vertical-align: .15em;
+  padding: .1em .45em; border-radius: .4em; color: var(--muted); border: 1px solid var(--line); }
+.q-now .q-name { color: var(--muted); }
+.q-act { display: flex; gap: calc(var(--u) * .8); align-items: center; margin-top: calc(var(--u) * .6); }
+.q-act button, .q-note { font: inherit; font-size: calc(var(--u) * 1.8); height: calc(var(--u) * 4.2); border-radius: calc(var(--u) * 2.1);
+  border: max(1px, calc(var(--u) * .12)) solid var(--line); background: var(--panel); color: var(--text); padding: 0 calc(var(--u) * 1.6); }
+.q-pick { font-weight: 700; cursor: pointer; flex: none; }
+.q-pick:hover { border-color: var(--accent); }
+.q-pick[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+/* The note goes with a pick: only the picked column shows it. */
+.q-note { flex: 1 1 0; min-width: 0; display: none; }
+.q-save { display: none; cursor: pointer; flex: none; }
+.q-opt.q-picked .q-note, .q-opt.q-picked .q-save { display: block; }
+/* Each option's column, behind its card and boards; the picked one is outlined. */
+.q-col { position: absolute; background: var(--panel); opacity: .55; }
+.q-col.q-now { opacity: .25; }
+.q-col.q-picked { opacity: 1; background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  outline: calc(var(--u) * .35) solid var(--accent); }

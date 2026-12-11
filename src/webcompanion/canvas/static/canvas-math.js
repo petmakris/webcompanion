@@ -97,6 +97,44 @@ var CanvasMath = (function () {
   // boards is left out whole. `o.folded(i)`, when given, says which groups
   // are collapsed: they keep their place and title, with no boards and a
   // panel `o.foldH` tall, the next group `o.foldGap` below.
+  // A group that asks a question (canvas.py) is a grid: one column per option, in its
+  // order, one line per row id, in the order the boards first name it. A column is as
+  // wide as its widest board, a line as tall as its tallest. Above the grid, `head`
+  // world pixels hold the question and each option's card; `u` is the unit the page
+  // sizes that text by, a 45th of the narrowest column, so it reads at the zoom the
+  // boards read at.
+  function layoutQuestion(grp, shown, o, gy) {
+    var cols = grp.options.map(function (op) { return { id: op.id, x: 0, w: 0 }; }), rows = [], rowH = {}, cells = [];
+    var colOf = {}, b, s, c;
+    cols.forEach(function (col, ci) { colOf[col.id] = ci; });
+    for (b = 0; b < grp.boards.length; b++) {
+      var bd = grp.boards[b], shots = [], sx = 0, boardH = o.height;
+      if (o.keep && !o.keep(bd)) continue;
+      for (s = 0; s < bd.shots.length; s++) {
+        if (!shown(bd.shots[s].label) && bd.shots.length > 1) continue;
+        var f = frameOf(bd.shots[s], o.height, o.whole);
+        if (shots.length) sx += o.shotGap;
+        shots.push({ i: s, x: sx, w: f.w, h: f.h, fullH: f.fullH });
+        sx += f.w;
+        if (f.h > boardH) boardH = f.h;
+      }
+      c = colOf[bd.option];
+      if (!shots.length || c === undefined) continue;
+      if (!(bd.row in rowH)) { rows.push(bd.row); rowH[bd.row] = 0; }
+      rowH[bd.row] = Math.max(rowH[bd.row], boardH + o.captionH);
+      cols[c].w = Math.max(cols[c].w, sx);
+      cells.push({ i: b, c: c, row: bd.row, w: sx, h: boardH, shots: shots });
+    }
+    var narrow = Infinity, x = 0;
+    cols.forEach(function (col) { if (!col.w) col.w = o.height * 0.45; narrow = Math.min(narrow, col.w); });
+    cols.forEach(function (col) { col.x = x; x += col.w + o.boardGap; });
+    var u = narrow / 45, head = Math.round(u * 30), rowY = {}, top = gy + head;
+    rows.forEach(function (r) { rowY[r] = top; top += rowH[r] + o.rowGap; });
+    var boards = cells.map(function (cl) { return { i: cl.i, x: cols[cl.c].x, y: rowY[cl.row], w: cl.w, h: cl.h, shots: cl.shots }; });
+    var w = Math.max(x - o.boardGap, o.emptyW), h = rows.length ? top - o.rowGap - gy : head + o.emptyH;
+    return { x: 0, y: gy, w: w, h: h, boards: boards, grid: { cols: cols, u: u, head: head } };
+  }
+
   function layoutAt(groups, shown, o, lineW) {
     var out = [], y = 0, worldW = 0;
     for (var g = 0; g < groups.length; g++) {
@@ -105,6 +143,14 @@ var CanvasMath = (function () {
       if (o.folded && o.folded(g)) {
         out.push({ i: g, x: 0, y: gy, w: o.emptyW, h: o.foldH, boards: [], folded: true });
         y = gy + o.foldH + o.foldGap;
+        continue;
+      }
+      if (grp.options) {
+        var q = layoutQuestion(grp, shown, o, gy);
+        q.i = g;
+        out.push(q);
+        if (q.w > worldW) worldW = q.w;
+        y = gy + q.h + o.groupGap;
         continue;
       }
       for (var b = 0; b < grp.boards.length; b++) {

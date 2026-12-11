@@ -37,6 +37,20 @@ canvas in the browser): "screen" draws its first screen (the viewport's height, 
 whole image, so a board is as tall as its tallest shot and every comment's pin shows. Use "page" for long pages
 someone reviews; "screen" for a quick look across many boards.
 
+A group can ask one question (opt-in; a group without `question` draws as before). Its options are columns and
+its boards the cells: each board names its `option` and its `row` (a state, such as "closed" or "typing"), and boards
+of one row line up. The page draws the question above the grid, each option's name and why at the top of its column,
+and, on a canvas with comments, a Pick button under it. A pick is an ordinary comment on that column's first board,
+"Picked “<name>” for: <question>" with the person's note under it, so Send, `pending` and `reply` carry it as they
+carry any comment; one pick a question, picking again replaces it. An option with `"now": true` is how it is today:
+it is drawn first, muted, and cannot be picked.
+
+      {"name": "Drawer", "id": "drawer", "question": "Which drawer should Talk use?",
+       "options": [{"id": "now", "name": "Now", "why": "Today's controls.", "now": true},
+                   {"id": "grow", "name": "Grows with the text", "why": "One box, a Full screen button."}],
+       "boards": [{"number": 1, "title": "Closed", "option": "now", "row": "closed", "shots": [...]},
+                  {"number": 2, "title": "Closed", "option": "grow", "row": "closed", "shots": [...]}]}
+
 A board's `number` is shown beside its title. Without ids it must be unique on the canvas: #board-<n>
 (or #<n>) links and comments go by it. A board's `id` (letters, digits and - _ . /, up to 160) is its lasting
 name instead, unique on the canvas: #board-<id> links and comments go by it, so a canvas whose
@@ -145,9 +159,9 @@ from . import depth as depth_mod
 STATIC = Path(__file__).resolve().parent / "static"
 DATA_MARK = "/*CANVAS:DATA*/"
 # Read in this order into the page's one script: maths, depth maths, store, chrome, then the closure: page, session,
-# comments, blocks (shared by the two modes below), depth, nodes. Nodes stays last.
+# comments, question (a group's compare grid), blocks (shared by the two modes below), depth, nodes. Nodes stays last.
 SCRIPTS = ["canvas-math.js", "canvas-depth-math.js", "canvas-store.js", "canvas-chrome.js"]
-CLOSURE = ["canvas-page.js", "canvas-session.js", "canvas-comments.js", "canvas-depth-scene.js", "canvas-blocks.js", "canvas-depth.js", "canvas-nodes.js"]
+CLOSURE = ["canvas-page.js", "canvas-session.js", "canvas-comments.js", "canvas-question.js", "canvas-depth-scene.js", "canvas-blocks.js", "canvas-depth.js", "canvas-nodes.js"]
 SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 BOARD_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9/._-]{0,159}$")
 SHOT_SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
@@ -172,7 +186,7 @@ HREF = re.compile(r"^(https://\S+|#[A-Za-z0-9][A-Za-z0-9_.-]*)$")
 
 def template() -> str:
     """The page with every script and style in it and DATA_MARK where the data goes."""
-    css = "\n".join((STATIC / f).read_text() for f in ("canvas.css", "canvas-comments.css", "canvas-nodes.css", "canvas-depth.css", "canvas-depth-scene.css"))
+    css = "\n".join((STATIC / f).read_text() for f in ("canvas.css", "canvas-comments.css", "canvas-question.css", "canvas-nodes.css", "canvas-depth.css", "canvas-depth-scene.css"))
     js = "\n".join((STATIC / f).read_text() for f in SCRIPTS)
     js += "\n(function () {\n" + "\n".join((STATIC / f).read_text() for f in CLOSURE) + "\n})();\n"
     page = (STATIC / "template.html").read_text()
@@ -221,6 +235,35 @@ def _file_problem(f: Any, base: Path | None) -> str | None:
     if base is not None and not (base / f).is_file():
         return f"{f} does not exist."
     return None
+
+
+def question_options(g: dict, at: str, errs: list[str]) -> set | None:
+    """A question group's option ids, after checking `question` and `options`; None for a group with no question."""
+    q, opts = g.get("question"), g.get("options")
+    if q is None and opts is None:
+        return None
+    if not (isinstance(q, str) and q.strip()):
+        errs.append(f"{at}.question: the one question its options answer, a non-empty string.")
+    if not (isinstance(opts, list) and len(opts) >= 2 and all(isinstance(o, dict) for o in opts)):
+        errs.append(f'{at}.options: a list of at least two {{"id", "name", "why"}}.')
+        return set()
+    ids: set = set()
+    for oi, o in enumerate(opts):
+        oat = f"{at}.options[{oi}]"
+        if not (isinstance(o.get("id"), str) and SLUG.match(o["id"])):
+            errs.append(f"{oat}.id: lower-case letters, digits and -, up to 40.")
+        elif o["id"] in ids:
+            errs.append(f"{oat}.id: {o['id']} twice.")
+        ids.add(o.get("id"))
+        if not (isinstance(o.get("name"), str) and o["name"].strip()):
+            errs.append(f"{oat}.name: a non-empty string is required.")
+        if "why" in o and not isinstance(o["why"], str):
+            errs.append(f"{oat}.why: one line, a string.")
+        if "now" in o and not isinstance(o["now"], bool):
+            errs.append(f"{oat}.now: true or false.")
+    if all(o.get("now") for o in opts):
+        errs.append(f"{at}.options: at least one option that is not now, to pick.")
+    return ids
 
 
 def check(m: Any, base: Path | None = None) -> list[str]:
@@ -288,6 +331,8 @@ def check(m: Any, base: Path | None = None) -> list[str]:
         if not isinstance(boards, list):
             errs.append(f"{at}.boards: must be a list.")
             continue
+        opts = question_options(g, at, errs)
+        cells: set = set()
         for bi, b in enumerate(boards):
             bat = f"{at}.boards[{bi}]"
             if not isinstance(b, dict):
@@ -310,6 +355,17 @@ def check(m: Any, base: Path | None = None) -> list[str]:
                 seen[str(n)] = bat
             if not isinstance(b.get("title"), str):
                 errs.append(f"{bat}.title: a string is required.")
+            if opts is not None:
+                o, r = b.get("option"), b.get("row")
+                if o not in opts:
+                    errs.append(f"{bat}.option: one of the group's options ({', '.join(sorted(opts))}).")
+                if not (isinstance(r, str) and SLUG.match(r)):
+                    errs.append(f"{bat}.row: the state it shows, lower-case letters, digits and -, up to 40.")
+                elif (o, r) in cells:
+                    errs.append(f"{bat}: option {o} has row {r} twice.")
+                cells.add((o, r))
+            elif "option" in b or "row" in b:
+                errs.append(f"{bat}: option and row are for a group with a question.")
             for k in ("caption", "error"):
                 if k in b and not isinstance(b[k], str):
                     errs.append(f"{bat}.{k}: must be a string.")
@@ -723,6 +779,8 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs,
             board = {"number": b["number"], "title": b.get("title", ""), "shots": shots}
             if b.get("id"):
                 board["id"] = b["id"]
+            if g.get("question"):
+                board["option"], board["row"] = b["option"], b["row"]
             for k, dk in (("caption", "caption"), ("status", "status"), ("error", "error"), ("change", "change"),
                           ("change_label", "changeLabel"), ("change_note", "changeNote")):
                 if b.get(k):
@@ -733,6 +791,11 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs,
         for k, dk in (("id", "id"), ("status", "status"), ("status_label", "statusLabel"), ("note", "note"), ("empty", "empty")):
             if g.get(k):
                 grp[dk] = g[k]
+        if g.get("question"):
+            # The now option first: today's look is the left column.
+            opts = sorted(g["options"], key=lambda o: not o.get("now"))
+            grp["question"] = g["question"]
+            grp["options"] = [{"id": o["id"], "name": o["name"], "why": o.get("why", ""), "now": bool(o.get("now"))} for o in opts]
         out_groups.append(grp)
     data = {"title": m["title"], "id": m.get("id") or canvas_id(m["title"]), "height": round(height, 2),
             "fit": m.get("fit") or "screen",

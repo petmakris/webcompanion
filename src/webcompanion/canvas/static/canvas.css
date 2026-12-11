@@ -148,6 +148,8 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .lbl-row.lbl-side .muted, .lbl-row.lbl-side .rerun, .lbl-row.lbl-side .run-chip { display: none; }
 .lbl-variant { color: var(--muted); font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
 .lbl-fail strong { color: var(--bad); }
+/* A board's title wraps onto a second line instead of being cut. */
+.lbl-board { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .lbl-cap { white-space: pre-line; color: var(--muted); line-height: 16px; overflow: hidden; }
 /* A phone: two rows. The tools first (pinch zooms, so the zoom buttons and the
    name give way), the section numbers under them, scrolling sideways. */
@@ -165,7 +167,10 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 .lbl-row.folded .fold svg { transform: rotate(-90deg); }
 .lbl-row .fold:hover { color: var(--text); border-color: var(--accent); }
 .lbl-row.folded h2 { color: var(--muted); }
-.group-bg.folded { display: none !important; }
+/* A collapsed section keeps a short panel with a strip of its first boards. */
+.fold-strip { display: none; position: absolute; overflow: hidden; align-items: flex-start; }
+.group-bg.folded .fold-strip { display: flex; }
+.fold-strip img { height: 100%; width: auto; border: 1px solid var(--edge); border-radius: 4px; background: var(--panel); flex: none; }
 
 /* Text sitting directly on the backdrop keeps 4.5:1 against its lightest stop. */
 .labels, .chg-empty { color: var(--on-backdrop-strong); }

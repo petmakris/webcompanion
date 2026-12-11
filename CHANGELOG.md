@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.0
+
+- A canvas group can ask one question: `question` and `options` (each `id`, `name`, one-line `why`; `now` marks today's
+  look), and each of its boards names its `option` and `row`. The page draws it as a compare grid: one column per option
+  with its name, why and a Pick button, the boards of one row side by side. A pick is an ordinary comment on the column's
+  first board ("Picked “<name>” for: <question>", then the person's note), so Send, `pending` and `reply` carry it
+  unchanged; one pick a question, picking again replaces it. Groups without `question` draw as before.
+- A board's title wraps onto a second line instead of being cut.
+- A collapsed group keeps a short panel with a strip of its first boards.
+
 ## 1.5.3
 
 - 1.5.2's toolbar broke on a canvas with no shots (nodes, a depth outline, a brief): the First screen / Whole page switch

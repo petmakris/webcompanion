@@ -96,6 +96,7 @@ if (DATA.comments && session) {
       if (thread && !byId(thread)) closePop();
       // not while it is spoken into: the box would lose the field the words go to, and the ■ that stops it
       else if (thread && !editing && !recording && !starting()) drawThread();
+      if (hooks.comments && hooks.comments.changed) hooks.comments.changed();
     }
     function byId(id) { for (var i = 0; i < mine.length; i++) if (mine[i].id === id) return mine[i]; return null; }
     // Waiting for Claude and not sent since Petros last wrote on it.
@@ -654,6 +655,8 @@ if (DATA.comments && session) {
     }
 
     // ── The page's hooks ──
+    // A question's picks (canvas-question.js) are comments: it sends their ops here and hears of every change.
+    hooks.comments = { send: send, list: function () { return mine; }, uid: uid, app: APP, changed: null };
     hooks.measured = measureShots;
     hooks.render = positionPins;
     hooks.click = function (e) {
