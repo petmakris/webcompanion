@@ -43,8 +43,8 @@ and puts its sid and link in the page. The page then keeps its comments in the s
 (one thread per board, each message one op of canvas-store.js); its link is the session's page,
 so build it outside ~/Outbox. With `reruns`, every group whose
 `id` is set gets a Re-run button and the toolbar Re-run all and Send: each is an event on the
-session for the Claude session attached to it (glasshouse's /journey; Send's batch waits in the
-comments while none is), and the group shows
+session for the Claude session attached to it (`webcompanion-canvas attach <slug>`, which glasshouse's
+`/canvas attach` and `/journey` run; Send's batch waits in the comments while none is), and the group shows
 the run's state from the session's `run/<group id>` item. Without the daemon the canvas builds
 without its session and says so.
 
@@ -743,6 +743,28 @@ def ensure_session(se: dict, out: Path) -> dict:
     return {"sid": row["sid"], "slug": slug, "kind": kind, "url": public_url(row["sid"])}
 
 
+def remember_built(m: dict, se: dict, out: Path) -> str:
+    """Record the built canvas for the sessions that answer it (webcompanion.canvas.answer): its boards' image files
+    in `canvas-boards.json` beside the page, and its kind, folder and comments id by its slug. Returns the command
+    that attaches a session, which the page shows: the manifest's `session.attach`, else the kind's own."""
+    from webcompanion.canvas import answer  # noqa: WPS433
+
+    attach = se.get("attach") or answer.default_attach(se["kind"], se["slug"])
+    boards = [{"name": g.get("name"), "boards": [{"number": b["number"], **({"id": b["id"]} if b.get("id") else {}),
+                                                  "title": b.get("title", ""),
+                                                  "shots": [{"label": s.get("label", "Shot"), "file": s["file"]}
+                                                            for s in b.get("shots") or []]}
+                                                 for b in g.get("boards") or []]}
+              for g in m.get("groups") or []]
+    (out / "canvas-boards.json").write_text(json.dumps({"title": m.get("title"), "groups": boards}, indent=1) + "\n")
+    try:
+        answer.remember(se["kind"], se["slug"], str(out.resolve()), (m.get("comments") or {}).get("canvas"), attach,
+                        m.get("title") or "")
+    except (answer.Refused, OSError):
+        pass  # a canvas no session can answer by slug still builds
+    return attach
+
+
 def public_url(sid: str) -> str:
     """The session page's link from every machine: webcompanion's devdomains name, else loopback."""
     from webcompanion import devdomains
@@ -772,6 +794,7 @@ def build(manifest: Path, out: Path) -> Path:
     if se:
         try:
             data["session"] = {**ensure_session(se, out), "reruns": bool(se.get("reruns"))}
+            data["session"]["attach"] = remember_built(m, se, out)
         except SessionUnavailable as e:
             data.pop("comments", None)
             data["banner"] = ((data.get("banner") or "") + " " +

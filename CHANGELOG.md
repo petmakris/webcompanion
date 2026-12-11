@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.5.0
+
+Any canvas can be answered, not only a journey's:
+
+- `webcompanion-canvas list | attach | watch | pending | event | comment | reply | ack | status` answer any canvas built with a
+  `session`, by its slug (`webcompanion.canvas.answer`). A build records the canvas in `~/.local/state/webcompanion/canvases/<slug>/`
+  (`WEBCOMPANION_CANVAS_STATE` moves it) and writes `canvas-boards.json` beside the page, so a session finds each comment's images.
+- The page's "attach" command comes from the build: the manifest's `session.attach`, else `/journey <slug>` for kind `journey` and
+  `/canvas attach <slug>` for any other kind. It was always `/journey <slug>`.
+- `webcompanion-journey` attaches, watches, replies and acks through the same code; its commands and files are unchanged.
+  `webcompanion.journey.store` moved to `webcompanion.canvas.store` (the old name still imports).
 
 Changes a client may notice:
 

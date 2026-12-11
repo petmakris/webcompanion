@@ -62,7 +62,8 @@ HERE = Path(__file__).resolve().parent
 from webcompanion import atomic  # noqa: E402
 from webcompanion import devdomains  # noqa: E402
 from webcompanion import api as wc  # noqa: E402
-from webcompanion.journey import store  # noqa: E402
+from webcompanion.canvas import answer  # noqa: E402
+from webcompanion.canvas import store  # noqa: E402
 
 KIND = "journey"
 HOME = Path.home()
@@ -93,7 +94,7 @@ _OWN_APPS = HERE_CONFIG / "apps.json"
 APPS_FILE = Path(os.environ.get("JOURNEY_APPS") or (_OWN_APPS if _OWN_APPS.exists() else HERE / "apps.example.json"))
 APPS = {k: v for k, v in json.loads(APPS_FILE.read_text()).items() if not k.startswith("_")}
 
-LISTENING_S = 90  # a watcher heartbeat younger than this is someone listening
+LISTENING_S = answer.LISTENING_S  # a watcher heartbeat younger than this is someone listening
 # Bounds for the commands run to completion: a build or a journey run is slow, a hung one must not
 # hold the session for ever.
 RERUN_TIMEOUT_S = 2 * 3600
@@ -103,8 +104,7 @@ REMOTE_TIMEOUT_S = 15 * 60  # one command run on a canvas host (a re-run gets RE
 CACHE = Path(os.environ.get("JOURNEY_CACHE") or HOME / ".cache" / "claude-annotate" / "journey")
 
 
-class Refused(Exception):
-    """A command that cannot go on; its message is for the person."""
+Refused = answer.Refused  # one refusal for every canvas command, journey or not
 
 
 # ── canvases: one per sandbox (or checkout) of an app ───────────────────────
@@ -312,20 +312,11 @@ def write_json(p: Path, data) -> None:
 
 
 def claude_session(app: str) -> str | None:
-    try:
-        v = (state_dir(app) / "claude-session").read_text().strip()
-    except OSError:
-        return None
-    return v if re.match(r"^[0-9a-f-]{36}$", v) else None
-
-
-def set_claude_session(app: str, sid: str) -> None:
-    p = state_dir(app) / "claude-session"
-    atomic.write_text_atomic(p, sid + "\n", mode=0o644)
+    return answer.claude_session(state_dir(app))
 
 
 def owner(app: str) -> dict:
-    return read_json(state_dir(app) / "owner.json", {})
+    return answer.owner(state_dir(app))
 
 
 # ── the webcompanion session of an app ─────────────────────────────────────
@@ -374,39 +365,9 @@ def session_dirs(sid: str) -> dict:
     return d
 
 
-def heartbeat_age(dirs: dict) -> float | None:
-    st = Path(dirs["state_dir"])
-    try:
-        beat = int((st / "watcher_heartbeat").read_text().strip())
-    except (OSError, ValueError):
-        return None
-    try:
-        stopped = (st / "watcher_stopped").stat().st_mtime
-        if stopped >= beat:
-            return None
-    except OSError:
-        pass
-    return max(0.0, time.time() - beat)
-
-
-def pending_events(dirs: dict) -> list[tuple[str, dict]]:
-    """Events in the queue that no one has acked, oldest first."""
-    ev, done = Path(dirs["events_dir"]), Path(dirs["consumed_dir"])
-    out = []
-    for p in sorted(ev.glob("*.json")) if ev.is_dir() else []:
-        if (done / f"{p.stem}.ack").exists():
-            continue
-        out.append((p.stem, read_json(p, {})))
-    return out
-
-
-def event_body(rec: dict) -> dict:
-    """The canvas's envelope inside an event record's `text`."""
-    try:
-        body = json.loads(rec.get("text") or "")
-    except ValueError:
-        return {"type": "text", "text": rec.get("text") or ""}
-    return body if isinstance(body, dict) else {"type": "text", "text": rec.get("text")}
+heartbeat_age = answer.heartbeat_age
+pending_events = answer.pending_events
+event_body = answer.event_body
 
 
 def put_item(sid: str, anchor: str, body: dict) -> None:
@@ -425,103 +386,39 @@ def comments_of(app: str, sid: str) -> dict[str, dict]:
 
 # ── Claude's state, as the canvas shows it ─────────────────────────────────
 
+def attach_command(app: str) -> str:
+    return answer.default_attach(KIND, app)
+
+
 def claude_state(app: str, dirs: dict) -> dict:
-    """Attached (a watcher of the attached session beats) or not. The page also reads the watcher's heartbeat
-    itself, so a session that died without a word never shows as attached for long."""
-    o = owner(app)
-    age = heartbeat_age(dirs)
-    attach = f"/journey {app}"
-    if age is not None and age < LISTENING_S and o.get("session"):
-        where = o.get("machine") or "?"
-        return {"state": "attached", "label": f"attached · session {o['session'][:8]} on {where}",
-                "session": o["session"][:8], "machine": where, "since": o.get("since"), "attach": attach}
-    return {"state": "detached", "label": f"no session attached · Send keeps the comments until one runs {attach}",
-            "attach": attach}
+    """Attached (a watcher of the attached session beats) or not (webcompanion.canvas.answer)."""
+    return answer.claude_state(state_dir(app), dirs, attach_command(app))
 
 
 def publish_state(app: str, sid: str, dirs: dict, force: bool = False) -> dict:
-    st = claude_state(app, dirs)
-    key = json.dumps(st, sort_keys=True)
-    marker = state_dir(app) / "status.last"
-    try:
-        same = marker.read_text() == key
-    except OSError:
-        same = False
-    if force or not same:
-        put_item(sid, "claude/status", {**st, "at": now_iso()})
-        marker.write_text(key)
-    return st
+    return answer.publish_state(sid, state_dir(app), dirs, attach_command(app), force)
 
 
 # ── attach and watch ───────────────────────────────────────────────────────
 
-SESSION_ID = re.compile(r"^[0-9a-f-]{36}$")
+SESSION_ID = answer.SESSION_ID
 
 
 def attach(app: str, session_id: str, machine: str, cwd: str) -> dict:
     """Make `session_id` (a Claude Code session the user started, on `machine`) the one that answers the canvas.
     Returns the session it replaces; that session's watch ends by itself."""
-    if not SESSION_ID.match(session_id or ""):
-        raise Refused(f"not a Claude session id: {session_id!r} (run this inside a Claude Code session)")
-    before = claude_session(app)
-    prev = owner(app)
-    set_claude_session(app, session_id)
-    history = prev.get("history", [])[-9:]
-    if before and before != session_id:
-        history.append({"session": before, "until": now_iso()})
-    write_json(state_dir(app) / "owner.json", {"session": session_id, "machine": machine or MACHINE, "cwd": cwd,
-                                                "since": now_iso(), "history": history})
-    return {"previous": before if before != session_id else None}
-
-
-class _Stop(Exception):
-    pass
+    return answer.attach_owner(state_dir(app), session_id, machine or MACHINE, cwd)
 
 
 def _stop_on_signals() -> None:
-    """SIGTERM (TaskStop) and SIGHUP (the ssh link of a session on another machine closed) end the watch through
-    its `finally`, so the canvas says at once that nobody is attached."""
-    import signal
-
-    def stop(signum, _frame):
-        raise _Stop()
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, stop)
+    answer.stop_on_signals()
 
 
 def watch(app: str, session_id: str) -> int:
     """`webcompanion watch` for the canvas's session, ended with JOURNEY_SUPERSEDED once another
     Claude session attaches. Its lines pass through unchanged."""
-    sid = sid_of(app)
-    _stop_on_signals()
-    wcbin = shutil.which("webcompanion") or str(HOME / ".local" / "bin" / "webcompanion")
-    child = subprocess.Popen([wcbin, "watch", "--kind", KIND, "--sid", sid], stdout=sys.stdout)
-    # The canvas's Claude pill follows the watcher.
-    # Written only when it changes, so looking every turn costs a few file reads.
-    try:
-        while child.poll() is None:
-            try:
-                publish_state(app, sid, session_dirs(sid))
-            except (Refused, wc.DaemonError, OSError):
-                pass
-            now_owner = claude_session(app)
-            if session_id and now_owner and now_owner != session_id:
-                child.terminate()
-                child.wait(10)
-                print(f"JOURNEY_SUPERSEDED app={app} by={now_owner}", flush=True)
-                return 0
-            time.sleep(2)
-        return child.returncode or 0
-    except _Stop:
-        return 0
-    finally:
-        if child.poll() is None:
-            child.terminate()
-        try:
-            (Path(session_dirs(sid)["state_dir"]) / "watcher_stopped").touch()
-            publish_state(app, sid, session_dirs(sid))
-        except (Refused, wc.DaemonError, OSError):
-            pass
+    return answer.watch_session(sid_of(app), KIND, state_dir(app), session_id, attach_command(app),
+                                f"JOURNEY_SUPERSEDED app={app}", dirs_of=lambda sid: session_dirs(sid))
 
 
 # ── pending work, comments, replies, acks ──────────────────────────────────
@@ -552,18 +449,8 @@ def describe(app: str, sid: str, c: dict) -> dict:
     }
 
 
-def sent_waiting(c: dict) -> bool:
-    """Sent with Send and still waiting for Claude: nothing written on it since it was sent."""
-    return store.waiting(c) and bool(c.get("sentAt")) and c["sentAt"] >= c.get("askedAt", "")
-
-
-def batches_of(comments) -> list[dict]:
-    """The batches waiting for Claude, oldest first: the comments sent at the same time ({sentAt, comments})."""
-    by: dict[str, list[dict]] = {}
-    for c in comments:
-        if sent_waiting(c):
-            by.setdefault(c["sentAt"], []).append(c)
-    return [{"sentAt": t, "comments": sorted(cs, key=lambda c: c["number"])} for t, cs in sorted(by.items())]
+sent_waiting = answer.sent_waiting
+batches_of = answer.batches_of
 
 
 def batches(app: str) -> list[dict]:
@@ -593,16 +480,7 @@ def reply(app: str, comment_id: str, event_id: str, text: str) -> dict:
     c = comments_of(app, sid).get(comment_id)
     if c is None:
         raise Refused(f"no comment {comment_id} on {app}'s canvas")
-    text = text.strip()
-    if not text:
-        raise Refused("the reply is empty")
-    key = f"{event_id or 'none'}:{comment_id}:{hashlib.sha1(text.encode()).hexdigest()[:8]}"
-    rid = "r" + hashlib.sha1(key.encode()).hexdigest()[:14]
-    op = {"kind": "reply", "id": comment_id, "at": now_iso(), "uid": rid, "reply": {"id": rid, "text": text, "by": "claude"}}
-    anchor = c["board"] if isinstance(c["board"], str) else f"board-{c['board']}"
-    res = wc.request("POST", f"/s/{sid}/threads/{wc.urllib.parse.quote(anchor, safe='')}",
-                     {"text": text, "role": "agent", "op": op, "source_event_id": key})
-    return {"appended": res.get("appended"), "comment": c["number"], "board": c["board"]}
+    return answer.post_reply(sid, c, text, event_id)
 
 
 def progress(app: str, items: dict) -> dict:
@@ -624,23 +502,7 @@ def progress(app: str, items: dict) -> dict:
 def ack(app: str, event_id: str) -> dict:
     if "/" in event_id or event_id in ("", ".", ".."):
         raise Refused(f"not an event id: {event_id!r}")
-    sid = sid_of(app)
-    dirs = session_dirs(sid)
-    done = Path(dirs["consumed_dir"])
-    done.mkdir(parents=True, exist_ok=True)
-    (done / f"{event_id}.ack").touch()
-    archived = False
-    age = heartbeat_age(dirs)
-    src = Path(dirs["events_dir"]) / f"{event_id}.json"
-    # With no watcher running, nothing else moves an answered event out of the queue.
-    if (age is None or age >= LISTENING_S) and src.exists():
-        try:
-            os.replace(src, done / f"{event_id}.json")
-            (done / f"{event_id}.attempts").unlink(missing_ok=True)
-            archived = True
-        except OSError:
-            pass
-    return {"acked": event_id, "archived": archived}
+    return answer.ack_event(session_dirs(sid_of(app)), event_id)
 
 
 # ── re-runs ────────────────────────────────────────────────────────────────
@@ -919,7 +781,7 @@ def relay_watch(host: str, args: list[str]) -> int:
         for line in child.stdout:
             print(line.rstrip("\r\n"), flush=True)
         return child.wait()
-    except _Stop:
+    except answer._Stop:
         return 0
     finally:
         if child.poll() is None:

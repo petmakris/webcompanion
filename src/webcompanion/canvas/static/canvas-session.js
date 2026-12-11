@@ -100,11 +100,11 @@ if (DATA.session && /^\/s\/[^\/]+\/assets\//.test(location.pathname)) {
 
     // ── Claude's state, in the toolbar ──
     // The canvas is a notepad: Send keeps the batch in the comments, and only a Claude Code session the user
-    // attached (/journey <canvas>) answers it. Attached means that session's watcher beats (the session's
+    // attached (`/canvas attach <slug>`, `/journey <canvas>` on a journey; DATA.session.attach) answers it. Attached means that session's watcher beats (the session's
     // `poll`, read here every 20 s, so a session that died shows at once); claude/status says who it is.
     // Not attached, the pill says a batch waits and since when, and opens a card with the command to copy.
     var claudeEl = document.getElementById('s-claude'), cardEl = document.getElementById('s-attach');
-    var ATTACH = '/journey ' + (DATA.session.slug || '');
+    var ATTACH = DATA.session.attach || ('/journey ' + (DATA.session.slug || ''));
     var LISTENING_MS = 90000;
     var who = null, seenAt = null, stoppedAt = null, queued = { count: 0, oldest: null };
     function ago(iso) {

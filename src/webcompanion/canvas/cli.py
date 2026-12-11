@@ -6,6 +6,17 @@ Run:  webcompanion-canvas build MANIFEST.json --out DIR
       webcompanion-canvas template -o viewer.html
       webcompanion-canvas nodes-check PAGE.html --wide NODE_ID [--link-node ID] [--shots DIR]
 
+Answering a canvas built with a session (webcompanion.canvas.answer), from a Claude Code session:
+      webcompanion-canvas list                         every canvas built here: who is attached, batches waiting, link
+      webcompanion-canvas attach SLUG                  this Claude session answers the canvas from now on
+      webcompanion-canvas watch SLUG                   wait for Send; ends with CANVAS_SUPERSEDED once another attaches
+      webcompanion-canvas pending SLUG                 events not acked, batches waiting (each comment in full), not sent
+      webcompanion-canvas event SLUG EVENT_ID          one event
+      webcompanion-canvas comment SLUG COMMENT_ID      one comment: its board, point, words, thread and images
+      webcompanion-canvas reply SLUG COMMENT_ID [TEXT|-] [--event EID]   an answer in the comment's thread
+      webcompanion-canvas ack SLUG EVENT_ID            the event is read
+      webcompanion-canvas status SLUG                  Claude's state on the canvas, written again
+
 Without it installed: `uv run --with webcompanion webcompanion-canvas ...`.
 
 `build` writes DIR/index.html, the images it shows and their thumbnails (DIR may be the manifest's
@@ -24,6 +35,38 @@ from pathlib import Path
 from typing import Sequence
 
 from webcompanion.canvas import canvas, depth
+
+ANSWER = ("list", "attach", "watch", "pending", "event", "comment", "reply", "ack", "status")
+
+
+def answer_main(a) -> int:
+    """The answering commands: JSON out, a refusal on stderr with exit 1."""
+    from webcompanion import api as wc
+    from webcompanion.canvas import answer
+    try:
+        if a.what == "watch":
+            return answer.watch(a.slug, a.session)
+        if a.what == "list":
+            res = answer.listing()
+        elif a.what == "attach":
+            res = answer.attach(a.slug, a.session, a.machine, a.cwd)
+        elif a.what == "pending":
+            res = answer.pending(a.slug)
+        elif a.what == "event":
+            res = answer.event(a.slug, a.event_id)
+        elif a.what == "comment":
+            res = answer.comment(a.slug, a.comment_id)
+        elif a.what == "reply":
+            res = answer.reply(a.slug, a.comment_id, a.text if a.text not in (None, "-") else sys.stdin.read(), a.event)
+        elif a.what == "ack":
+            res = answer.ack(a.slug, a.event_id)
+        else:
+            res = answer.status(a.slug)
+    except (answer.Refused, wc.DaemonError) as e:
+        print(f"canvas: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -47,7 +90,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     n.add_argument("--wide", required=True, help="the id of a card that has all three levels")
     n.add_argument("--link-node", help="the id of a card with an internal #link")
     n.add_argument("--shots", type=Path, default=Path("shots"))
+    import os
+    import socket
+    sub.add_parser("list", help="every canvas built here with a session")
+    for name in ("attach", "watch", "pending", "status"):
+        x = sub.add_parser(name, help={"attach": "this Claude session answers the canvas from now on",
+                                       "watch": "wait for Send (run it under the Monitor tool)",
+                                       "pending": "events not acked and batches waiting, each comment in full",
+                                       "status": "Claude's state on the canvas"}[name])
+        x.add_argument("slug")
+        if name in ("attach", "watch"):
+            x.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
+        if name == "attach":
+            x.add_argument("--machine", default=socket.gethostname().split(".")[0])
+            x.add_argument("--cwd", default=os.getcwd())
+    for name, arg in (("event", "event_id"), ("ack", "event_id"), ("comment", "comment_id")):
+        x = sub.add_parser(name, help={"event": "one event", "ack": "the event is read",
+                                       "comment": "one comment with its board's images"}[name])
+        x.add_argument("slug")
+        x.add_argument(arg)
+    x = sub.add_parser("reply", help="an answer in a comment's thread")
+    x.add_argument("slug")
+    x.add_argument("comment_id")
+    x.add_argument("text", nargs="?", help="the answer; `-` or nothing reads it from stdin")
+    x.add_argument("--event", default="")
     a = ap.parse_args(argv)
+    if a.what in ANSWER:
+        return answer_main(a)
     if a.what == "nodes-check":
         from webcompanion.canvas import nodes_check
         return nodes_check.run(a)
