@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+1.6.0 was tagged but never published: the package still said 1.5.3, and the release's version test stopped it.
+
 ## 1.6.0
 
 - A canvas group can ask one question: `question` and `options` (each `id`, `name`, one-line `why`; `now` marks today's
