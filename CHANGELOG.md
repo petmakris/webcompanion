@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.2
+
+- A canvas has a First screen / Whole page switch in its toolbar whenever a shot is taller than its first screen. Whole page
+  draws every shot at its full length (a board is as tall as its tallest shot), so every comment's pin shows; First screen is
+  the old view. The manifest's `fit` ("screen", the default, or "page") says how a canvas starts; the person's pick is kept
+  per canvas. The build makes whole-image thumbnails (`fullThumbs`) for each tall shot.
+
 ## 1.5.1
 
 1.5.0 was tagged but never published: one of its tests read this machine's real sessions and failed in the release build.

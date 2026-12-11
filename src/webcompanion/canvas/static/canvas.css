@@ -100,6 +100,7 @@ body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-even
 /* A full-page shot shows its first screen; the arrow says there is more. */
 .shot .more { position: absolute; right: 6px; bottom: 6px; width: 28px; height: 28px; border-radius: 14px; font-size: 15px;
   line-height: 28px; text-align: center; color: #fff; background: rgba(0,0,0,.6); cursor: pointer; }
+[data-fit="page"] .shot .more { display: none; }
 .shot .more:hover { background: var(--accent, #2563eb); }
 .full-view { position: fixed; inset: 0; z-index: 100; display: flex; flex-direction: column; align-items: center; gap: 10px;
   padding: 16px; background: rgba(0,0,0,.72); }

@@ -81,12 +81,14 @@ var CanvasMath = (function () {
   // A shot's frame on the surface: drawn `height` tall at its viewport's
   // aspect (a full-page shot shows its first screen; the rest is cropped), or
   // at its own aspect when it has no viewport, never taller than 2.4 widths.
-  function frameOf(shot, height) {
+  // `whole` (Whole page, the page's `fit`): the same width, and the frame as tall as the whole image.
+  function frameOf(shot, height, whole) {
     var vw = shot.viewport ? shot.viewport.width : shot.width;
     var vh = shot.viewport ? shot.viewport.height : Math.min(shot.height, shot.width * 2.4);
     var w = height * vw / vh;
     // The whole shot drawn at the frame's scale: how far down it runs.
-    return { w: w, h: height, fullH: w * shot.height / shot.width };
+    var fullH = w * shot.height / shot.width;
+    return { w: w, h: whole ? Math.max(height, fullH) : height, fullH: fullH };
   }
 
   // Every board at one size, in a grid under its group's title: boards wrap
@@ -106,19 +108,21 @@ var CanvasMath = (function () {
         continue;
       }
       for (var b = 0; b < grp.boards.length; b++) {
-        var bd = grp.boards[b], shots = [], sx = 0;
+        var bd = grp.boards[b], shots = [], sx = 0, boardH = o.height;
         if (o.keep && !o.keep(bd)) continue;
         for (var s = 0; s < bd.shots.length; s++) {
           if (!shown(bd.shots[s].label) && bd.shots.length > 1) continue;
-          var f = frameOf(bd.shots[s], o.height);
+          var f = frameOf(bd.shots[s], o.height, o.whole);
           if (shots.length) sx += o.shotGap;
           shots.push({ i: s, x: sx, w: f.w, h: f.h, fullH: f.fullH });
           sx += f.w;
+          if (f.h > boardH) boardH = f.h;
         }
         if (!shots.length) continue;
-        var bw = sx, bh = o.height + o.captionH;
+        // A board is as tall as its tallest frame (only Whole page makes them differ); a line as its tallest board.
+        var bw = sx, bh = boardH + o.captionH;
         if (x > 0 && x + bw > lineW) { x = 0; lineTop += lineH + o.rowGap; lineH = 0; }
-        boards.push({ i: b, x: x, y: lineTop, w: bw, h: o.height, shots: shots });
+        boards.push({ i: b, x: x, y: lineTop, w: bw, h: boardH, shots: shots });
         x += bw + o.boardGap;
         if (bh > lineH) lineH = bh;
         if (x - o.boardGap > gw) gw = x - o.boardGap;
@@ -151,7 +155,7 @@ var CanvasMath = (function () {
     var o = {
       height: opts.height, shotGap: opts.shotGap || 16, boardGap: opts.boardGap || 64,
       rowGap: opts.rowGap || 72, groupGap: opts.groupGap || 200, captionH: opts.captionH || 0,
-      emptyW: opts.emptyW || 600, emptyH: opts.emptyH || 120, keep: opts.keep || null,
+      emptyW: opts.emptyW || 600, emptyH: opts.emptyH || 120, keep: opts.keep || null, whole: !!opts.whole,
       folded: opts.folded || null, foldH: opts.foldH || 0, foldGap: opts.foldGap || 120
     };
     var widths = [], g, b;

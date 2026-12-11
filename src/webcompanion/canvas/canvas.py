@@ -18,6 +18,7 @@ Manifest:
       "comments": {"canvas": "shop", "name": "Shop",
                    "scopes": {"app": "This app", "both": "Both apps"}},   only with a session
       "board_width": 480,                                         the first shot's drawn width
+      "fit": "page",                                              optional: "screen" (default) or "page", see below
       "groups": [
         {"name": "Account", "id": "account", "status": "passed", "note": "2 min", "empty": "Not run.",
          "boards": [
@@ -30,6 +31,11 @@ Manifest:
               {"label": "Phone", "file": "01-sign-in.phone.png", "width": 390, "height": 844,
                "viewport": {"width": 390, "height": 844}}]}]}]
     }
+
+`fit` is how a full-page shot starts on the canvas, until the person picks with the toolbar's switch (kept per
+canvas in the browser): "screen" draws its first screen (the viewport's height, the rest behind a ↓), "page" its
+whole image, so a board is as tall as its tallest shot and every comment's pin shows. Use "page" for long pages
+someone reviews; "screen" for a quick look across many boards.
 
 A board's `number` is shown beside its title. Without ids it must be unique on the canvas: #board-<n>
 (or #<n>) links and comments go by it. A board's `id` (letters, digits and - _ . /, up to 160) is its lasting
@@ -226,6 +232,8 @@ def check(m: Any, base: Path | None = None) -> list[str]:
         errs.append("title: a non-empty string is required.")
     if "id" in m and not (isinstance(m["id"], str) and SLUG.match(m["id"])):
         errs.append("id: lower-case letters, digits and -, up to 40.")
+    if "fit" in m and m["fit"] not in ("screen", "page"):
+        errs.append('fit: "screen" or "page".')
     se = m.get("session")
     if se is not None:
         if not isinstance(se, dict) or not (isinstance(se.get("kind"), str) and KIND.match(se["kind"])):
@@ -615,7 +623,36 @@ def _stem(f: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "-", str(Path(f).with_suffix("")))
 
 
-def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> dict:
+WEBP_MAX = 16383  # WebP's largest side
+
+
+def make_full_thumbs(src: Path, out: Path, stem: str, frame_w: float) -> tuple[list[str], int, int]:
+    """WebP thumbnails of the whole image, at the drawn width and twice it, for Whole page (the page's `fit`).
+    A tier that would pass WebP's largest side is drawn narrower. Kept like make_thumbs' when still good."""
+    Image = _image()
+    with Image.open(src) as im:
+        im.load()
+        w, h = im.size
+        part = im if im.mode in ("RGB", "RGBA") else im.convert("RGBA" if "A" in im.getbands() else "RGB")
+        paths, size = [], (0, 0)
+        for tier in (1, 2):
+            tw = max(1, min(w, round(frame_w * tier), int(WEBP_MAX * w / h)))
+            th = max(1, min(WEBP_MAX, round(h * tw / w)))
+            rel = f"thumbs/{stem}.full.{tier}.webp"
+            dest = out / rel
+            if not (dest.is_file() and dest.stat().st_mtime >= src.stat().st_mtime and _size(dest) == (tw, th)):
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                half = dest.with_name(dest.name + ".part")
+                part.resize((tw, th), Image.LANCZOS).save(half, "WEBP", quality=90, method=4)
+                os.replace(half, dest)
+            paths.append(rel)
+            if tier == 1:
+                size = (tw, th)
+        return paths, size[0], size[1]
+
+
+def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs,
+             full_thumbs: Callable = make_full_thumbs) -> dict:
     """The page's data for a manifest: sizes filled in, thumbnails made, images copied into `out`."""
     Image = None
     groups = m.get("groups") or []
@@ -673,6 +710,10 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> 
                     paths = paths + [_url(s["file"])]
                 shot = {"label": label, "key": key, "file": _url(s["file"]), "width": s["width"], "height": s["height"],
                         "thumbs": paths, "thumbW": tw, "thumbH": th, "cropped": cropped}
+                if cropped:
+                    # Whole page draws the whole image: its own thumbnails (the page's `fit`).
+                    fpaths, fw, fh = full_thumbs(base / s["file"], out, stem, frame_w)
+                    shot.update({"fullThumbs": fpaths, "fullThumbW": fw, "fullThumbH": fh})
                 if s.get("viewport"):
                     shot["viewport"] = {"width": s["viewport"]["width"], "height": s["viewport"]["height"]}
                 for k in ("previous", "change", "diff", "marks"):
@@ -694,6 +735,7 @@ def data_for(m: dict, base: Path, out: Path, thumbs: Callable = make_thumbs) -> 
                 grp[dk] = g[k]
         out_groups.append(grp)
     data = {"title": m["title"], "id": m.get("id") or canvas_id(m["title"]), "height": round(height, 2),
+            "fit": m.get("fit") or "screen",
             "captionH": CAPTION_H if captions else 0, "labels": labels, "groups": out_groups}
     if m.get("nodes"):
         data["nodes"] = m["nodes"]

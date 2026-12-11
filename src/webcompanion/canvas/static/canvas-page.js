@@ -55,6 +55,10 @@ var DPR = window.devicePixelRatio || 1;
 var LABELS = DATA.labels || [];
 var shown = 'all';
 function isShown(label) { return shown === 'all' || label === shown; }
+// First screen or Whole page (DATA.fit, then the person's pick, kept per canvas): how tall a full-page shot is drawn.
+var FIT_KEY = 'canvas-fit:' + (DATA.id || location.pathname);
+var whole = (load(FIT_KEY) || DATA.fit || 'screen') === 'page';
+root.setAttribute('data-fit', whole ? 'page' : 'screen');
 var groupEls = [], boardEls = [], shotEls = [];
 // A clock turning back, for Before.
 var BEFORE_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6M8 5v3l2 1.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -111,14 +115,13 @@ DATA.groups.forEach(function (g, gi) {
       }
       // Boxes drawn on the shot: `marks` (what to look at, as a step's reveal) and, on a changed
       // board, `diff` (where it differs from before). Both in the shot's CSS pixels.
-      var frameH = s.viewport ? s.viewport.height * s.width / s.viewport.width : s.height;
+      // Placed by fitShot, since the frame's height depends on First screen or Whole page.
+      var marks = [];
       [['marks', 'mark'], ['diff', 'mark mark-diff']].forEach(function (kc) {
         var list = s[kc[0]];
         if (!list || (kc[0] === 'diff' && !chg)) return;
         (Array.isArray(list) ? list : [list]).forEach(function (r) {
-          var m = btn.appendChild(el('span', kc[1]));
-          m.style.cssText = 'left:' + (100 * r.x / s.width) + '%;top:' + (100 * r.y / frameH) + '%;width:' +
-            (100 * r.width / s.width) + '%;height:' + (100 * r.height / frameH) + '%';
+          marks.push({ el: btn.appendChild(el('span', kc[1])), r: r });
         });
       });
       if (s.cropped) {
@@ -131,7 +134,8 @@ DATA.groups.forEach(function (g, gi) {
         more.setAttribute('data-w', s.width);
       }
       fig.appendChild(btn);
-      var so = { board: bo, data: s, el: btn, img: img, tier: 0 };
+      var so = { board: bo, data: s, el: btn, img: img, tier: 0, marks: marks };
+      fitShot(so);
       bo.shots.push(so);
       shotEls.push(so);
       if (si > 0) so.lbl = layer.appendChild(el('div', 'lbl lbl-variant', esc(s.label)));
@@ -140,6 +144,18 @@ DATA.groups.forEach(function (g, gi) {
     boardEls.push(bo);
   });
 });
+
+// A shot drawn for First screen or Whole page: its image's shape and its marks over the part that shows.
+function fitShot(so) {
+  var s = so.data, full = whole && s.fullThumbs;
+  so.img.style.aspectRatio = full ? s.fullThumbW + ' / ' + s.fullThumbH : s.thumbW + ' / ' + s.thumbH;
+  var frameH = full ? s.height : s.viewport ? Math.min(s.height, s.viewport.height * s.width / s.viewport.width) : s.height;
+  so.marks.forEach(function (m) {
+    var r = m.r;
+    m.el.style.cssText = 'left:' + (100 * r.x / s.width) + '%;top:' + (100 * r.y / frameH) + '%;width:' +
+      (100 * r.width / s.width) + '%;height:' + (100 * r.height / frameH) + '%';
+  });
+}
 
 // ── Layout: positions on the surface, made again when the shot toggle changes ──
 var layout = null;
@@ -159,7 +175,7 @@ try { (JSON.parse(load(FOLD_KEY) || '[]') || []).forEach(function (k) { folded[k
 function isFolded(gi) { return !!folded[groupKey(gi)]; }
 function relayout() {
   var sp = M.spacing(DATA.height);
-  layout = M.layoutCanvas(DATA.groups, isShown, { height: DATA.height, captionH: DATA.captionH || 0, keep: changedOnly ? keepChanged : null,
+  layout = M.layoutCanvas(DATA.groups, isShown, { height: DATA.height, captionH: DATA.captionH || 0, keep: changedOnly ? keepChanged : null, whole: whole,
     folded: isFolded, foldH: 0, boardGap: sp.boardGap, rowGap: sp.rowGap, groupGap: sp.groupGap });
   // A canvas of nodes (canvas-nodes.js) has the nodes' extent for its surface.
   if ((DATA.nodes || DATA.depth) && hooks.extent) { var ex = hooks.extent(); layout.w = ex.w; layout.h = ex.h; }
@@ -355,7 +371,8 @@ function loadInView() {
     if (!o.box || o.tier >= tier) continue;
     if (!M.inView(view, o.box.x, o.box.y, o.box.w, o.box.frameH, box.w, box.h, 0.5)) continue;
     o.tier = tier;
-    o.img.src = o.data.thumbs[Math.min(tier, o.data.thumbs.length) - 1];
+    var list = whole && o.data.fullThumbs ? o.data.fullThumbs : o.data.thumbs;
+    o.img.src = list[Math.min(tier, list.length) - 1];
   }
 }
 function rest() {
@@ -481,6 +498,23 @@ if (LABELS.length > 1) {
     b.addEventListener('click', function () { setShown(b.getAttribute('data-shown')); });
   });
 }
+
+// First screen or Whole page: the grid is laid out again, every shot fetches the images of the new shape.
+function setFit(next) {
+  whole = next === 'page';
+  root.setAttribute('data-fit', whole ? 'page' : 'screen');
+  document.querySelectorAll('button[data-fit]').forEach(function (b) {
+    b.setAttribute('aria-pressed', String(b.getAttribute('data-fit') === (whole ? 'page' : 'screen')));
+  });
+  save(FIT_KEY, whole ? 'page' : 'screen');
+  shotEls.forEach(function (so) { so.tier = 0; fitShot(so); });
+  relayout();
+  setView(view);
+}
+document.querySelectorAll('button[data-fit]').forEach(function (b) {
+  b.setAttribute('aria-pressed', String(b.getAttribute('data-fit') === (whole ? 'page' : 'screen')));
+  b.addEventListener('click', function () { setFit(b.getAttribute('data-fit')); });
+});
 
 // Hide the change marks: the boards look as captured, the changes stay counted.
 var HIDE_KEY = 'canvas-hide-changes:' + (DATA.id || location.pathname), hideBtn = document.getElementById('chg-hide');

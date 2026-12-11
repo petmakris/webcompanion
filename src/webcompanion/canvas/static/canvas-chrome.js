@@ -8,6 +8,8 @@
   document.title = D.title;
   // Lucide icons (ISC), drawn inline so the page needs nothing else.
   var ICONS = {
+    screen: '<rect width="16" height="11" x="4" y="3" rx="2"/><path d="M8 21h8M12 14v7" stroke-dasharray="2 2"/>',
+    page: '<rect width="12" height="20" x="6" y="2" rx="2"/><path d="M9 7h6M9 11h6M9 15h6"/>',
     both: '<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>',
     desktop: '<rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>',
     phone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
@@ -58,6 +60,12 @@
           : '<button type="button" class="tb" data-shown="' + esc(l) + '" aria-pressed="false">' + esc(l) + '</button>';
       }).join('') + '</span>';
   }
+
+  // First screen or Whole page, when a shot is taller than its first screen (canvas-page.js setFit).
+  var tall = D.groups.some(function (g) { return g.boards.some(function (b) { return b.shots.some(function (x) { return x.fullThumbs; }); }); });
+  var fseg = tall ? '<span class="seg seg-fit" role="group" aria-label="Height">' +
+    btn('data-fit="screen" aria-pressed="false"', 'screen', 'First screen: each shot cut at its window\'s height') +
+    btn('data-fit="page" aria-pressed="false"', 'page', 'Whole page: each shot at its full length') + '</span>' : '';
 
   // A canvas of nodes may offer variants (today and the target): one button each, and Both.
   var NV = (D.nodes && D.nodes.variants) || [], vseg = '';
@@ -110,7 +118,7 @@
     '<div class="strip" role="toolbar" aria-label="Canvas">' +
     '<h1 title="' + esc(D.title) + '">' + esc(D.title) + '</h1>' + status +
     (D.session && D.session.reruns ? '<span class="run-chip run-none" id="s-run" role="status" hidden></span>' : '') +
-    (nav ? sep + nav : '') + sep + changed + seg + vseg +
+    (nav ? sep + nav : '') + sep + changed + seg + fseg + vseg +
     btn('class="ib zoom" data-zoom="out"', 'out', 'Zoom out (−)') +
     '<button type="button" class="tb zoom zoom-label" id="zoom-label" data-zoom="actual" title="' + (D.depth ? 'Read this layer at a comfortable size (Shift+0)' : 'Boards at their drawn size (Shift+0)') + '">' + (D.depth ? 'Layer' : '100%') + '</button>' +
     btn('class="ib zoom" data-zoom="in"', 'in', 'Zoom in (+)') +
